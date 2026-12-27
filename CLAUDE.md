@@ -21,6 +21,7 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 - Read only the relevant spec section, and limit long command output.
 - Start from the Progress table in `specs/general.md` to see what is built and what is next, and update it with every feature change.
 - After every feature implementation update task ./specs/roadmap.md
+- Update `README.md` in the same commit whenever something a user sees changes: commands, flags, scenario keys, defaults, sinks, output format, exit codes, or how to build. It describes only what works today, so move a feature out of its "planned" note once it is built. Run the commands and examples you add or change.
 -  Before finishing: run the test suite. Only mark the task `done` if all tests pass.
 
 
