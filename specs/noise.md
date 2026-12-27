@@ -1,13 +1,13 @@
 # Sensor noise
 
-Covers F3. Noise is the normal error of a healthy receiver and is always present when enabled. Faults, in [faults.md](faults.md), are abnormal events added on top.
+Covers F3. Noise is the normal error of a healthy receiver, always present when enabled. Abnormal errors are faults, see faults.md. Noise changes only the reported fields, never movement or faults.
 
 ## Settings
 
-Noise is on by default, with `sigma: 4` and `tau: 30s`. It is set in one of three ways:
+On by default, with the values in the first line. Set in one of three ways:
 
 ```yaml
-noise: {sigma: 4, tau: 30s, speed-sigma: 0.2}   # numbers; missing ones use the default
+noise: {sigma: 4, tau: 30s, speed-sigma: 0.2}   # numbers; missing ones use these defaults
 noise: phone                                    # a preset
 noise: off
 ```
@@ -19,11 +19,13 @@ noise: off
 | `phone` | 6 m | 20s |
 | `city` | 15 m | 20s |
 
-These values are starting guesses, not measurements.
+The presets, and the heading numbers below, are starting guesses, not measurements. The heading numbers are not configurable.
 
-## Position
+## Model
 
-Real GPS error does not jump at random: a fix that is 4 m off now is about 4 m off a second later. Gpulse uses a first-order Gauss-Markov process, separately for north and east:
+Each device has one stream for position, one for speed and one for heading.
+
+**Position:** real GPS error does not jump at random: a fix that is 4 m off now is about 4 m off a second later. Gpulse uses a first-order Gauss-Markov process, separately for north and east:
 
 ```
 a    = exp(-dt / tau)
@@ -34,18 +36,11 @@ next = a * previous + sigma * sqrt(1 - a²) * gaussian
 - The first value is drawn from the full spread, so there is no quiet period at the start.
 - The error advances every tick, including when no event is sent. Dropouts therefore don't change later values.
 
-## Speed and heading
+**Speed:** a random error with spread `speed-sigma`, in m/s. Results below 0 become 0.
 
-- **Speed:** a random error with spread `speed-sigma`, default 0.2 m/s. Results below 0 become 0.
-- **Heading while moving:** a random error with a spread of `10 / speed` degrees, at most 30. That is 1° at 10 m/s.
-- **Heading while stopped:** wanders. Every tick it moves by a random step with a spread of 15° for each second of standing (scaled by the square root of the tick), starting from the last true heading. Once the device moves, normal heading noise applies again.
+**Heading while moving:** a random error with a spread of `10 / speed` degrees, at most 30. That is 1° at 10 m/s.
 
-The heading numbers are starting guesses and are not configurable.
-
-## Randomness
-
-- Each device has its own stream for position, one for speed and one for heading.
-- Turning noise off changes only the reported fields, never movement or faults.
+**Heading while stopped:** wanders. Every tick it moves by a random step with a spread of 15° for each second of standing (scaled by the square root of the tick), starting from the last true heading. Once the device moves, normal heading noise applies again.
 
 ## Acceptance checks
 

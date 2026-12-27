@@ -1,6 +1,6 @@
 # Scenario file and CLI
 
-Covers F1. One YAML file describes a whole run. The same file and seed give the same events.
+Covers F1. One YAML file describes a whole run.
 
 ## Example
 
@@ -12,7 +12,7 @@ tick: 100ms
 report-every: 1s
 speedup: 1x                 # 1x, 10x or max
 ramp-up: 5m
-bbox: "49.75,40.35,49.90,40.45"
+bbox: "49.75,40.35,49.90,40.45"   # minLon,minLat,maxLon,maxLat
 
 groups:
   - name: taxis
@@ -35,19 +35,17 @@ routes:
       - {at: "49.8671,40.4093", speed-limit: 8}
       - {at: "49.8520,40.3900"}
 
-noise: {sigma: 4, tau: 30s}      # see noise.md
-faults:                          # see faults.md
+noise: {sigma: 4, tau: 30s}
+faults:
   dropout: {per-hour: 0.5, duration: 10s..2m}
   duplicate: {probability: 0.001}
 
-sink:                            # see outputs.md
+sink:
   - file://out/events.jsonl
   - {to: "https://example.test/ingest", batch: 500, when-slow: drop}
 truth: file://out/truth.jsonl
 fault-log: file://out/faults.jsonl
 ```
-
-All coordinates are `lon,lat`. `bbox` is `minLon,minLat,maxLon,maxLat`.
 
 ## Keys
 
@@ -64,18 +62,17 @@ All coordinates are `lon,lat`. `bbox` is `minLon,minLat,maxLon,maxLat`.
 | `entities` | 100 | At least 1; not allowed together with `groups` |
 | `bbox` | none | Needed by the `random` and `still` movers |
 | `groups` | one group named `device`, from the flat keys | At least one device in total |
-| `routes` | none | Needed by the `route` mover |
-| `noise` | on | See [noise.md](noise.md) |
-| `faults` | none | See [faults.md](faults.md) |
-| `sink` | none | At least one |
-| `show-faults` | false | See [outputs.md](outputs.md) |
-| `truth` | off | A sink, see [outputs.md](outputs.md#ground-truth) |
-| `fault-log` | off | A sink, see [faults.md](faults.md#fault-log) |
-| `report` | off | Path of the JSON run report |
+| `routes` | none | Needed by the `route` mover, see movement.md |
+| `mover`, `speed-min` and other movement keys | | See movement.md |
+| `noise` | on | See noise.md |
+| `faults` | none | See faults.md |
+| `sink` | none | At least one, see outputs.md |
+| `show-faults` | false | See outputs.md |
+| `truth` | off | A sink, see outputs.md |
+| `fault-log` | off | A sink, see faults.md |
+| `report` | off | Path of the JSON run report, see outputs.md |
 
-Movement keys (`mover`, `speed-min` and so on) are listed in [movement.md](movement.md).
-
-- This extends today's flat config. Flat keys keep working and still match flag names. `groups`, `routes`, `noise`, `faults` and the settings of a sink exist only in the file. `--clean` and `--force` exist only as flags.
+- Flat keys match flag names. `groups`, `routes`, `noise`, `faults` and the settings of a sink exist only in the file. `--clean` and `--force` exist only as flags.
 - Today: `routes`, `report` and the route settings are rejected as not implemented yet.
 
 ## Device groups
@@ -87,16 +84,10 @@ Movement keys (`mover`, `speed-min` and so on) are listed in [movement.md](movem
 
 ## Reporting
 
-- `report-every` is how often a device takes a fix and sends it. The device keeps moving every tick in between.
+- `report-every` is how often a device takes a fix and sends it, also while stopped. The device keeps moving every tick in between.
 - Each device reports at its own seeded offset, a whole number of ticks within `report-every`. Load is then steady, not one spike per interval.
-- The default tick is 100 ms, not today's 1 s. With tick and report interval both 1 s there would be no room for offsets, and all devices would still report together. With 100 ms, a 1 Hz fleet is spread over 10 slots per second.
-- A device reports at the same rate while stopped.
-
-### Ramp-up
-
-- With `ramp-up: 5m`, each group starts its devices evenly over the first 5 minutes, in number order.
-- A device that has not started does not move, report or get faults.
-- This shows at which load a backend starts to fail.
+- This is why the default tick is 100 ms: it spreads a 1 Hz fleet over 10 slots per second. With tick and report interval both 1 s there would be no room for offsets, and all devices would report together.
+- With `ramp-up: 5m`, each group starts its devices evenly over the first 5 minutes, in number order. A device that has not started does not move, report or get faults. This shows at which load a backend starts to fail.
 
 ## Validation
 

@@ -1,30 +1,27 @@
 # Movement
 
-Covers F2. A mover decides where a device truly is at each tick. Noise and faults are applied later and never affect movement.
+Covers F2. A mover decides where a device truly is at each tick. Noise and faults are applied later and never affect movement. Devices do not affect each other; there is no traffic model.
 
 ## Movers
 
-| Mover | Behaviour | State |
-| --- | --- | --- |
-| `random` | Straight lines inside `bbox`, with a new random heading every `turn-every`, bouncing off the edges | Exists |
-| `route` | Follows a list of waypoints | To build |
-| `still` | Stays at a seeded place in `bbox`, to test noise and idle assets | To build |
-| `roads` | Drives on a road map | Postponed, see [roads.md](roads.md) |
-
-- `random` needs no map or route, so it is the quickest way to generate load. It keeps a constant speed and turns on the spot. The limits on acceleration and turning apply only to `route`.
-- To park a device at an exact place, use a route with one point and `end: park`.
+| Mover | Behaviour |
+| --- | --- |
+| `random` | Straight lines inside `bbox` at constant speed, with a new random heading every `turn-every`, turning on the spot and bouncing off the edges. Needs no map or route, so it is the quickest way to generate load |
+| `route` | Follows a list of waypoints |
+| `still` | Stays at a seeded place in `bbox`, to test noise and idle assets |
+| `roads` | Drives on a road map, see roads.md (postponed) |
 
 ## Settings
 
-| Key | Default |
-| --- | --- |
-| `mover` | `random` |
-| `speed-min`, `speed-max` | 8, 36 m/s (as today) |
-| `turn-every` | 5m, rounded up to a whole number of ticks. `random` only; a multiple of `tick` |
-| `route` | none, `route` only |
-| `accel-max` | 2.5 m/s², `route` only |
-| `brake-max` | 4 m/s², `route` only |
-| `turn-accel-max` | 3 m/s² sideways, `route` only |
+| Key | Default | Mover |
+| --- | --- | --- |
+| `mover` | `random` | |
+| `speed-min`, `speed-max` | 8, 36 m/s | |
+| `turn-every` | 5m, rounded up to a whole number of ticks. A multiple of `tick` | `random` |
+| `route` | none | `route` |
+| `accel-max` | 2.5 m/s² | `route` |
+| `brake-max` | 4 m/s² | `route` |
+| `turn-accel-max` | 3 m/s² sideways | `route` |
 
 ## Routes
 
@@ -32,34 +29,27 @@ Covers F2. A mover decides where a device truly is at each tick. Noise and fault
 - A point can have a `stop` time, and a `speed-limit` in m/s for the stretch that starts there.
 - `end` says what happens at the last point:
   - `loop` (default): drive in a straight line to the first point and start again
-  - `reverse`: drive the route backwards, then forwards again
+  - `reverse`: drive the route backwards, then forwards again. Speed limits and stops stay with the same stretch and point
   - `park`: stop there for good, and keep reporting
-- A route needs at least two points, or one point with `end: park`.
+- A route needs at least two points, or one point with `end: park`, which parks a device at an exact place.
 - Devices sharing a route start at seeded places along it, so they don't move as one.
-- When driving in reverse, speed limits and stops stay with the same stretch and point.
 
-## Speed
+## Speed and stops
 
 - Each device has a cruising speed drawn from `speed-min..speed-max`. It drives at the lower of that and the speed limit.
 - On a route, a device starts from standstill. Speed changes by at most `accel-max` when speeding up and `brake-max` when slowing down.
 - It brakes in advance for stops, turns and lower limits, so it is already slow enough when it gets there.
 - The sharper the turn, the slower it is taken; `turn-accel-max` sets how much. The position stays exactly on the line, so corners are not rounded. A U-turn is taken from standstill.
-- Devices do not affect each other. There is no traffic model.
-
-## Stops
-
-- While stopped, true speed is 0 and true heading keeps its last value. The reported heading can still wander, see [noise.md](noise.md).
+- While stopped, true speed is 0 and true heading keeps its last value. The reported heading can still wander, see noise.md.
 
 ## Ready for roads
 
-Roads are postponed, but the movement engine must accept them later without a rewrite. The engine is therefore split in two:
+The engine must accept roads later without a rewrite, so it is split in two:
 
 - **Path source:** says where to go next. It returns a path: points, a speed limit for each stretch, and stop times.
 - **Path follower:** drives along any path, and owns speed, braking, turns and stops. It does not know where the path came from.
 
-The `route` mover is the follower with a source that repeats the scenario's points. The later `roads` mover is the same follower with a source that searches a road map.
-
-This requires that:
+The `route` mover is the follower with a source that repeats the scenario's points. The later `roads` mover is the same follower with a source that searches a road map. This requires that:
 
 - a source can be asked for a new path at any point in the run, whenever the last one is finished
 - a source gets the device's current position and its own seeded stream, and nothing that depends on other devices

@@ -2,11 +2,11 @@
 
 Covers F5 (truth), F6 (sinks), F8 (run report) and F9 (verify).
 
-Gpulse writes more than one kind of record, and each goes to sinks that accept that kind: events to `sink`, fault records to `fault-log`, and true positions to `truth`. All use the same sinks and JSON Lines format, except the Tile38 sink, which has its own format and takes only events.
+Each kind of record goes to its own sinks: events to `sink`, true positions to `truth`, fault records to `fault-log` (format in [faults.md](faults.md#fault-log)). All use the same sinks and JSON Lines format, except Tile38, which has its own format and takes only events.
 
 ## Event format
 
-One JSON object per event for every sink except [Tile38](#tile38), fields always in this order:
+One JSON object per event, fields always in this order:
 
 ```json
 {"id":"taxis-17","seq":42,"ts":"2030-01-01T06:00:41.300Z","lat":40.3701234,"lon":49.8372345,"speed":13.42,"heading":271.5}
@@ -25,16 +25,16 @@ With `show-faults: true`, for debugging, events hit by a fault get a last field 
 
 ## Sinks
 
-The set stays small. Other systems can be fed by transforming the output downstream.
+| Sink | Address |
+| --- | --- |
+| File | `file://path` |
+| Discard | `discard://` |
+| Stdout | `stdout://` |
+| HTTP | `http://`, `https://` |
+| MQTT | `mqtt://host:port/topic`, `mqtts://` |
+| Tile38 | `tile38://host:port/key` |
 
-| Sink | Address | State |
-| --- | --- | --- |
-| File | `file://path` | Exists |
-| Discard | `discard://` | Exists |
-| Stdout | `stdout://` | Exists |
-| HTTP | `http://`, `https://` | 1st to build |
-| MQTT | `mqtt://host:port/topic`, `mqtts://` | 2nd |
-| Tile38 | `tile38://host:port/key` | 3rd |
+The set stays small. Other systems can be fed by transforming the output downstream.
 
 A sink in the scenario is an address, or a mapping with `to` and settings:
 
@@ -48,44 +48,44 @@ sink:
 ```
 
 - Several sinks can be used at once, and each gets every event.
-- Stdout carries only one kind of record. Everything else goes to stderr, so output can be piped.
 - `--sink` on the command line takes an address only, so its settings are the defaults.
 - `${NAME}` in a sink setting is read from the environment, so secrets stay out of scenario files. An unset name is an error. Values are never printed. Today: not implemented, it comes with HTTP.
+
+| Setting | HTTP | Tile38 | MQTT |
+| --- | --- | --- | --- |
+| `batch`, events | 500 | 500 | |
+| `flush` | 1s | 1s | |
+| `connections` | 8 | 8 | 1 |
+| `timeout` | 10s | 10s | |
+| `retries` | 3 | 3 | |
+| `headers` | none | | |
+| `qos` | | | 1 (0 or 1) |
+| `username` | | | none |
+| `password` | | none | none |
+
+HTTP and Tile38 send a batch when it has `batch` events, or `flush` after its first event. In both, each device always uses the same connection, so its events arrive in order unless a fault reorders them.
 
 ### File
 
 - If the file exists, the run stops before it starts, unless `--force` is given. This also applies to truth, the fault log and the report.
 - Missing folders are an error.
 
+### Stdout
+
+Carries only one kind of record. Everything else goes to stderr, so output can be piped.
+
 ### HTTP
 
 - Sends `POST` with JSON Lines, content type `application/x-ndjson`. Each line has the same bytes as in the file sink.
-- A request goes out when it has `batch` events, or `flush` after its first event.
 - Any 2xx counts as success. Connection errors, timeouts, 429 and 5xx are retried with growing waits, up to `retries` times. Other statuses fail at once. A failed batch is counted, and the run goes on.
-- Each device always uses the same connection, so its events arrive in order unless a fault reorders them. A batch waiting for a retry holds back later batches on its connection.
+- A batch waiting for a retry holds back later batches on its connection.
 - A retry after a timeout can deliver a batch twice. The run report counts retries, because such copies are not in the fault log.
-
-| Setting | Default |
-| --- | --- |
-| `batch` | 500 |
-| `flush` | 1s |
-| `connections` | 8 |
-| `timeout` | 10s |
-| `retries` | 3 |
-| `headers` | none |
 
 ### MQTT
 
 - Uses the Eclipse Paho client. One event per message, as one JSON object.
 - The topic can contain `{id}` and `{group}`: `fleet/{group}/{id}`.
-
-| Setting | Default |
-| --- | --- |
-| `qos` | 1 (0 or 1) |
-| `connections` | 1 |
-| `username`, `password` | none |
-
-With `qos: 0` a message counts as sent once it is written, because the broker does not confirm it.
+- With `qos: 0` a message counts as sent once it is written, because the broker does not confirm it.
 
 ### Tile38
 
@@ -97,24 +97,13 @@ SET fleet taxis-17 FIELD speed 13.42 FIELD heading 271.5 FIELD seq 42 FIELD ts 1
 
 - The collection is the `key` in the address, and can contain `{group}`. The default port is 9851.
 - Values have the same precision as in the JSON format, except `ts`, which is Unix time in milliseconds. `show-faults` has no effect here.
-- Commands are sent in batches over Tile38's Redis protocol, without waiting for each reply. A batch goes out when it has `batch` events, or `flush` after its first event.
+- Batches go over Tile38's Redis protocol, without waiting for each reply.
 - An event counts as sent when Tile38 replies OK. An error reply counts it as failed, without a retry. After a connection error or timeout the whole batch is sent again, up to `retries` times.
-- Each device always uses the same connection, as with HTTP.
 - Tile38 keeps only the latest `SET` for each device. Duplicates leave no trace, a late event overwrites a newer position, and `verify` cannot be used on it.
-- It cannot be used for `truth` or `fault-log`.
-
-| Setting | Default |
-| --- | --- |
-| `batch` | 500 |
-| `flush` | 1s |
-| `connections` | 8 |
-| `timeout` | 10s |
-| `retries` | 3 |
-| `password` | none |
 
 ## Slow or failing sinks
 
-A slow backend can never change event content. It can only change when events are delivered, and whether they are.
+A slow backend can only change when events are delivered, and whether they are.
 
 - Each sink has its own queue, `queue: 100000` events by default, so a slow sink does not hold up the others until its queue is full.
 - `when-slow` says what happens then:
@@ -144,6 +133,8 @@ On Ctrl+C the run stops generating, delivers what is already in the sink queues 
 
 ## Verify
 
+Compares the events your backend stored with the events the run emitted, which turns a bad-data run into a pass/fail CI test.
+
 ```sh
 gpulse verify --sent out/events.jsonl --received stored.jsonl
 ```
@@ -160,7 +151,7 @@ gpulse verify --sent out/events.jsonl --received stored.jsonl
 
 ## Ground truth
 
-Truth is where each device really was, before noise and faults. It is a separate kind of record with its own sink, and is off unless `truth` is set:
+Truth is where each device really was, before noise and faults. Off unless `truth` is set:
 
 ```yaml
 truth: file://out/truth.jsonl
@@ -171,16 +162,13 @@ truth: file://out/truth.jsonl
 ```
 
 - Fields have the same meaning and precision as in events, but `ts` is the true virtual time, never the skewed clock. `mode` is `moving` or `stopped`.
-- There is one record for every report, including those a fault suppressed or that were lost while held. A device that had a fatal error takes no more reports, so its truth ends there too.
+- There is one record for every report, including those a fault suppressed or that were lost while held. It ends at a fatal error, as the device takes no more reports.
 - Records are ordered by `ts`, then device.
 - Join events to truth on `id` and `seq`. Duplicates give several events for one truth record. A truth record without an event was lost to a fault.
 - Truth is never sent to the event sinks, so the system under test does not see it.
-
-**Use it to check whether positions are right:** the error left after smoothing or map matching, whether an outlier filter removes jumps and keeps good fixes, or whether geofence alerts, trip distance and stop detection match what the vehicle really did.
-
-**You don't need it to find loss, duplicates or wrong order.** `seq`, `verify` and the fault log cover those.
-
-**Size:** 10,000 devices at 1 Hz give 36 million records an hour, roughly 5 GB. For large runs, leave truth off and get it later by running the same scenario and seed with `--clean`.
+- **Use it to check whether positions are right:** the error left after smoothing or map matching, whether an outlier filter removes jumps and keeps good fixes, or whether geofence alerts, trip distance and stop detection match what the vehicle really did.
+- **You don't need it to find loss, duplicates or wrong order.** `seq`, `verify` and the fault log cover those.
+- **Size:** 10,000 devices at 1 Hz give 36 million records an hour, roughly 5 GB. For large runs, leave truth off and get it later by running the same scenario and seed with `--clean`.
 
 ## Acceptance checks
 
@@ -192,7 +180,7 @@ truth: file://out/truth.jsonl
 - With `drop`, a stalled sink does not slow the run or the other sinks.
 - Ctrl+C delivers what is queued, waits at most 10 seconds, and still writes the report.
 - Secrets never appear in the report, logs or errors.
-- `verify` passes on a run's own output, including one with duplicates, and names any event that is removed or added.
+- `verify` passes on a run's own output, including one with duplicates, and fails and names any event that is removed or added.
 - Every telemetry event can be matched to its true position by device ID and sequence number.
 - Turning truth on or off leaves the events byte-identical.
 - A `--clean` run's events match the original run's truth records, for every `id` and `seq` in the original.
