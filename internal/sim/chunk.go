@@ -20,7 +20,8 @@ type chunk struct {
 	first       uint32 // place of devices[0] in device order
 	devices     []Device
 	mover       Mover
-	reportEvery int64 // ticks
+	reportEvery int64       // ticks
+	noise       *noiseModel // nil means off
 	encoders    []record.Encoder
 	src         stream
 	rng         *rand.Rand // reads from src
@@ -48,13 +49,18 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	place := 0 // in device order, across groups
 	for _, g := range cfg.Groups {
 		mover := g.Mover(cfg.World, cfg.TickDuration)
-		devices := cfg.newDevices(g)
+		var noise *noiseModel
+		if g.Noise != nil {
+			noise = newNoiseModel(*g.Noise, cfg.TickDuration)
+		}
+		devices := cfg.newDevices(g, noise)
 		for first := 0; first < len(devices); first += size {
 			c := &chunk{
 				first:       uint32(place + first),
 				devices:     devices[first:min(first+size, len(devices))],
 				mover:       mover,
 				reportEvery: int64(g.ReportEvery / cfg.TickDuration),
+				noise:       noise,
 				encoders:    encoders,
 				out:         make([]*sink.Batch, outputs),
 			}
@@ -66,7 +72,7 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	return chunks
 }
 
-func (sc *Config) newDevices(g Group) []Device {
+func (sc *Config) newDevices(g Group, noise *noiseModel) []Device {
 	seed := uint64(sc.Seed)
 	every := int64(g.ReportEvery / sc.TickDuration)
 	rampTicks := float64(sc.RampUp / sc.TickDuration)
@@ -83,6 +89,9 @@ func (sc *Config) newDevices(g Group) []Device {
 		d.Lat, d.Lon = sc.World.RandomPoint(rng)
 		d.Speed = g.MinSpeed + rng.Float64()*(g.MaxSpeed-g.MinSpeed)
 		d.move = newPCG(seed, g.Name, i, "move")
+		if noise != nil {
+			noise.init(&d.noise, seed, g.Name, i)
+		}
 		d.start = int64(float64(i) / float64(g.Count) * rampTicks)
 		// the first tick from start on that falls in the device's own slot
 		d.nextReport = d.start + ((offset-d.start)%every+every)%every
@@ -112,7 +121,9 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 			}
 			c.src.PCG = &d.move
 			c.mover.Step(d, c.rng, t)
-			// TODO advance noise
+			if c.noise != nil {
+				c.noise.advance(d, &c.src, c.rng)
+			}
 
 			if t < d.nextReport {
 				continue
@@ -131,7 +142,9 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 				b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
 			}
 
-			// TODO apply noise
+			if c.noise != nil {
+				c.noise.apply(&c.ev, d, &c.src, c.rng)
+			}
 			// TODO apply fault
 
 			for j, enc := range c.encoders {

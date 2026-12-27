@@ -22,6 +22,34 @@ func gpulse(t *testing.T, line string) (int, string) {
 	return 0, out.String()
 }
 
+// Truth can be left off in a large run and made later with --clean.
+func TestCleanRunEqualsTruth(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const args = "run --bbox 1,1,2,2 --duration 20s --speedup max --seed 1 "
+	for _, line := range []string{
+		args + "--sink file://noisy.jsonl --truth file://truth.jsonl",
+		args + "--sink file://clean.jsonl --clean",
+	} {
+		if code, out := gpulse(t, line); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	clean := read("clean.jsonl")
+	if strings.ReplaceAll(read("truth.jsonl"), `,"mode":"moving"}`, "}") != clean {
+		t.Error("the clean run differs from the truth")
+	}
+	if read("noisy.jsonl") == clean {
+		t.Error("the first run has no noise")
+	}
+}
+
 func TestExitCodesAndFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const quick = "run --bbox 1,1,2,2 --duration 2s --speedup max --seed 1 "

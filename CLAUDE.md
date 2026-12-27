@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults; noise and faults are still TODOs in `chunk.run`. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
+Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults; faults are still a TODO in `chunk.run`. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
 
 ## Commands
 
@@ -40,6 +40,8 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 **Determinism:** everything random must come from the device's own streams, `newPCG(seed, group, number, stage)` in `seed.go`; use a new `stage` string for an independent stream. Never use global rand or wall-clock time in simulation logic: wall time is only for `SimSpeedup` throttling. The output bytes must not depend on the worker count.
 
 **Movement:** a `MoverFactory` builds one read-only `Mover` for all devices of a group; per-device state belongs in `Device`. `Step` updates the heading and calls the shared `advance`, which moves the device and reflects it off the `World` bounds.
+
+**Noise (`noise.go`):** `advance` runs every tick and `apply` only changes the reported event, after truth is recorded. In `chunk.run`, anything random must first point `c.src.PCG` at one of the device's own streams.
 
 **Sinks (`internal/sink`):** a sink receives encoded batches, which it shares with other sinks and must not change. `Encoder()` names the format it needs, and workers run each distinct encoder (`internal/record`) once per event. `MemSink` is for tests. Variety of sinks are meant to be kept small, as egress can be later transformed by DSPs for downstream. 
 

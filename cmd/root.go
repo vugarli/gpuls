@@ -37,6 +37,7 @@ func addScenarioFlags(c *cobra.Command) {
 			f.StringP(k.Name, k.Short, "", k.Usage)
 		}
 	}
+	f.Bool("clean", false, "turn off all noise, also in groups")
 }
 
 func loadScenario(c *cobra.Command) (*scenario.Scenario, error) {
@@ -58,7 +59,11 @@ func loadScenario(c *cobra.Command) (*scenario.Scenario, error) {
 			given[k.Name] = []string{f.Value.String()}
 		}
 	}
-	return scenario.Load(path, given)
+	clean, err := c.Flags().GetBool("clean")
+	if err != nil {
+		return nil, err
+	}
+	return scenario.Load(path, given, clean)
 }
 
 func newRun() *cobra.Command {
@@ -160,8 +165,12 @@ func summary(c *cobra.Command, s *scenario.Scenario) {
 	fmt.Fprintf(w, "gpulse  seed=%d  start=%s  duration=%s  tick=%s  ramp-up=%s  speedup=%s  workers=%d\n",
 		cfg.Seed, cfg.StartTime.Format(time.RFC3339), cfg.SimDuration, cfg.TickDuration, cfg.RampUp, speedup, cfg.Workers)
 	for _, g := range s.Groups {
-		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s\n",
-			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery)
+		noise := "off"
+		if n := g.Noise; n != nil {
+			noise = fmt.Sprintf("%g m for %s, speed %g m/s", n.Sigma, n.Tau, n.SpeedSigma)
+		}
+		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s  noise=%s\n",
+			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery, noise)
 	}
 }
 

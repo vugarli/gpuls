@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vugarli/gpuls/internal/sim"
 	"github.com/vugarli/gpuls/internal/sink"
 )
 
@@ -20,7 +21,7 @@ func load(t *testing.T, text string, flags map[string][]string) (*Scenario, erro
 	if err := os.WriteFile("demo.yaml", []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return Load("demo.yaml", flags)
+	return Load("demo.yaml", flags, false)
 }
 
 func mustLoad(t *testing.T, text string, flags map[string][]string) *Scenario {
@@ -35,7 +36,7 @@ func mustLoad(t *testing.T, text string, flags map[string][]string) *Scenario {
 func TestDefaults(t *testing.T) {
 	s := mustLoad(t, base, nil)
 	want := []Group{{Name: "device", Count: 100, Mover: "random", SpeedMin: 8, SpeedMax: 36,
-		TurnEvery: 5 * time.Minute, ReportEvery: time.Second}}
+		TurnEvery: 5 * time.Minute, ReportEvery: time.Second, Noise: &sim.Noise{Sigma: 4, Tau: 30 * time.Second, SpeedSigma: 0.2}}}
 	if !reflect.DeepEqual(s.Groups, want) {
 		t.Errorf("got %+v", s.Groups)
 	}
@@ -59,11 +60,12 @@ speed-max: 20
 report-every: 2s
 groups:
   - {name: taxis, count: 9}
-  - {name: trucks, count: 1, speed-max: 14, report-every: 10s, turn-every: 1m}
+  - {name: trucks, count: 1, speed-max: 14, report-every: 10s, turn-every: 1m, noise: city}
+noise: off
 `, map[string][]string{"speed-max": {"30"}, "speed-min": {"5"}})
 	want := []Group{
-		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second},
-		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second},
+		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second, nil},
+		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second, &sim.Noise{Sigma: 15, Tau: 20 * time.Second, SpeedSigma: 0.2}},
 	}
 	if !reflect.DeepEqual(s.Groups, want) {
 		t.Errorf("got  %+v\nwant %+v", s.Groups, want)
@@ -92,6 +94,42 @@ sink:
 	want := []Sink{{Address: "stdout://", Queue: sink.DefaultQueue}, {Address: "discard://", Queue: 5, WhenSlow: sink.Drop}}
 	if !reflect.DeepEqual(s.Sinks, want) {
 		t.Errorf("got %+v", s.Sinks)
+	}
+}
+
+func TestNoiseSetting(t *testing.T) {
+	noise := func(text string) sim.Noise {
+		t.Helper()
+		n := mustLoad(t, base+text, nil).Config.Groups[0].Noise
+		if n == nil {
+			t.Fatalf("%q turns noise off", text)
+		}
+		return *n
+	}
+	if got := noise("noise: phone"); got != (sim.Noise{Sigma: 6, Tau: 20 * time.Second, SpeedSigma: 0.2}) {
+		t.Errorf("phone: got %+v", got)
+	}
+	if got := noise("noise: {sigma: 0, speed-sigma: 1.5}"); got != (sim.Noise{Tau: 30 * time.Second, SpeedSigma: 1.5}) {
+		t.Errorf("numbers: got %+v", got)
+	}
+}
+
+func TestClean(t *testing.T) {
+	const groups = "groups: [{name: a, count: 1}, {name: b, count: 1, noise: city}]"
+	mustLoad(t, base+groups, nil) // leaves demo.yaml in the working directory
+	s, err := Load("demo.yaml", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range s.Config.Groups {
+		if g.Noise != nil {
+			t.Errorf("group %s still has noise", g.Name)
+		}
+	}
+	if _, err := load(t, base+"noise: loud", nil); err == nil {
+		t.Fatal("expected an error")
+	} else if _, clean := Load("demo.yaml", nil, true); clean == nil || clean.Error() != err.Error() {
+		t.Errorf("clean must not hide mistakes, got %v", clean)
 	}
 }
 
@@ -172,6 +210,12 @@ func TestProblems(t *testing.T) {
 				"demo.yaml:8: sink[5]: kafka://x must be file://path, stdout:// or discard://\n" +
 				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
 				"demo.yaml:9: sink[6]: needs an address in to"},
+		{"noise preset", base + "noise: loud", nil,
+			"demo.yaml:3: noise: loud must be off, survey, tracker, phone, city, or settings like {sigma: 4, tau: 30s}"},
+		{"noise numbers", base + "noise: {sigma: -1, tau: 0, spread: 2}", nil,
+			"demo.yaml:3: noise.spread: unknown key\n" +
+				"demo.yaml:3: noise.sigma: -1 must be a number from 0 to 10000\n" +
+				"demo.yaml:3: noise.tau: 0 must be above 0"},
 		{"truth shares stdout", base + "truth: stdout://", nil,
 			"demo.yaml:3: truth: stdout:// is already in use, two outputs can't share it"},
 		{"truth that drops", base + "truth: {to: \"discard://\", when-slow: drop}", nil,
@@ -193,14 +237,14 @@ func TestProblems(t *testing.T) {
 }
 
 func TestFlagsOnly(t *testing.T) {
-	if _, err := Load("", nil); err == nil ||
+	if _, err := Load("", nil, false); err == nil ||
 		err.Error() != "--bbox: is needed by the random mover\n--sink: at least one is needed" {
 		t.Errorf("got %v", err)
 	}
-	if _, err := Load("", map[string][]string{"bbox": {"1,1,2,2"}, "sink": {"discard://"}}); err != nil {
+	if _, err := Load("", map[string][]string{"bbox": {"1,1,2,2"}, "sink": {"discard://"}}, false); err != nil {
 		t.Error(err)
 	}
-	if _, err := Load(filepath.Join(t.TempDir(), "none.yaml"), nil); err == nil {
+	if _, err := Load(filepath.Join(t.TempDir(), "none.yaml"), nil, false); err == nil {
 		t.Error("expected an error for a missing file")
 	}
 }

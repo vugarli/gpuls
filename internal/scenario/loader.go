@@ -232,6 +232,16 @@ func intFrom(lowest int) parser[int] {
 	}
 }
 
+func numberUpTo(highest float64) parser[float64] {
+	return func(s string) (float64, string) {
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil || !(v >= 0 && v <= highest) {
+			return 0, fmt.Sprintf("must be a number from 0 to %v", highest)
+		}
+		return v, ""
+	}
+}
+
 func parseDuration(s string) (time.Duration, string) {
 	d, err := time.ParseDuration(s)
 	if err != nil {

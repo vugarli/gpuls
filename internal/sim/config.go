@@ -40,6 +40,8 @@ type Group struct {
 
 	// Time between two reports of a device, a multiple of the tick. 0 means every tick.
 	ReportEvery time.Duration
+
+	Noise *Noise // nil means off
 }
 
 // Output is a sink and how the engine feeds it.
@@ -72,6 +74,8 @@ func (sc Config) validate() error {
 		check(0 <= g.MinSpeed && g.MinSpeed <= g.MaxSpeed, "group %s: speeds must be 0 <= min <= max", g.Name)
 		check(g.ReportEvery > 0 && sc.TickDuration > 0 && g.ReportEvery%sc.TickDuration == 0,
 			"group %s: the report interval must be a multiple of the tick", g.Name)
+		check(g.Noise == nil || g.Noise.Sigma >= 0 && g.Noise.SpeedSigma >= 0 && g.Noise.Tau > 0,
+			"group %s: noise needs sigmas of at least 0 and a tau above 0", g.Name)
 	}
 
 	check(len(sc.Sinks) > 0, "at least one sink is needed")

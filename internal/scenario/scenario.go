@@ -47,7 +47,7 @@ var Flags = []Flag{
 
 // Keys that the specs define but that nothing implements yet.
 var (
-	laterKeys = []string{"routes", "noise", "faults", "show-faults", "fault-log", "report",
+	laterKeys = []string{"routes", "faults", "show-faults", "fault-log", "report",
 		"route", "accel-max", "brake-max", "turn-accel-max"}
 	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
 )
@@ -68,6 +68,7 @@ type Group struct {
 	Mover                  string
 	SpeedMin, SpeedMax     float64
 	TurnEvery, ReportEvery time.Duration
+	Noise                  *sim.Noise // nil means off
 }
 
 type Sink struct {
@@ -78,11 +79,12 @@ type Sink struct {
 }
 
 // Load reads the file at path, if any, and puts the given flags over its
-// top-level keys. The error lists every problem found.
-func Load(path string, flags map[string][]string) (*Scenario, error) {
+// top-level keys. With clean, noise is checked and then turned off everywhere.
+// The error lists every problem found.
+func Load(path string, flags map[string][]string, clean bool) (*Scenario, error) {
 	l := &loader{file: path}
 
-	known := []string{"groups"}
+	known := []string{"groups", "noise"}
 	for _, f := range Flags {
 		known = append(known, f.Name)
 	}
@@ -113,14 +115,14 @@ func Load(path string, flags map[string][]string) (*Scenario, error) {
 		top[name] = v
 	}
 
-	s := l.scenario(top)
+	s := l.scenario(top, clean)
 	if err := l.err(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func (l *loader) scenario(top section) *Scenario {
+func (l *loader) scenario(top section, clean bool) *Scenario {
 	s := &Scenario{}
 	cfg := &s.Config
 
@@ -148,12 +150,17 @@ func (l *loader) scenario(top section) *Scenario {
 	}
 
 	s.Groups = l.groups(top, tick)
-	for _, g := range s.Groups {
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		if clean {
+			g.Noise = nil
+		}
 		cfg.Groups = append(cfg.Groups, sim.Group{
 			Name: g.Name, Count: g.Count,
 			Mover:    sim.WalkRandom(g.TurnEvery),
 			MinSpeed: g.SpeedMin, MaxSpeed: g.SpeedMax,
 			ReportEvery: g.ReportEvery,
+			Noise:       g.Noise,
 		})
 	}
 
@@ -167,33 +174,71 @@ func (l *loader) scenario(top section) *Scenario {
 	return s
 }
 
-// movement holds the settings that a group can override.
-type movement struct {
+// device holds the settings that a group can override.
+type device struct {
 	mover                  setting[string]
 	speedMin, speedMax     setting[float64]
 	turnEvery, reportEvery setting[time.Duration]
+	noise                  setting[*sim.Noise]
 }
 
-var movementKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every"}
+var deviceKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every", "noise"}
 
-// movement reads a section over base, which supplies the settings it lacks.
-func (l *loader) movement(from section, base movement) movement {
-	return movement{
+// device reads a section over base, which supplies the settings it lacks.
+func (l *loader) device(from section, base device) device {
+	return device{
 		mover:       readOver(l, from, "mover", base.mover, parseMover),
 		speedMin:    readOver(l, from, "speed-min", base.speedMin, parseSpeed),
 		speedMax:    readOver(l, from, "speed-max", base.speedMax, parseSpeed),
 		turnEvery:   readOver(l, from, "turn-every", base.turnEvery, positiveDuration),
 		reportEvery: readOver(l, from, "report-every", base.reportEvery, positiveDuration),
+		noise:       l.noise(from, base.noise),
 	}
 }
 
+var defaultNoise = sim.Noise{Sigma: 4, Tau: 30 * time.Second, SpeedSigma: 0.2}
+
+func (l *loader) noise(from section, base setting[*sim.Noise]) setting[*sim.Noise] {
+	v, given := from["noise"]
+	if !given || v.resolved().Kind != yaml.MappingNode {
+		return readOver(l, from, "noise", base, parseNoise)
+	}
+	sec := l.section(v, []string{"sigma", "tau", "speed-sigma"}, nil)
+	n := defaultNoise
+	n.Sigma = read(l, sec, "sigma", n.Sigma, numberUpTo(10_000)).val
+	n.Tau = read(l, sec, "tau", n.Tau, positiveDuration).val
+	n.SpeedSigma = read(l, sec, "speed-sigma", n.SpeedSigma, numberUpTo(1000)).val
+	return setting[*sim.Noise]{value: v, val: &n, set: true, ok: true}
+}
+
+func parseNoise(s string) (*sim.Noise, string) {
+	n := defaultNoise
+	switch s {
+	case "off":
+		return nil, ""
+	case "survey":
+		n.Sigma, n.Tau = 0.5, 60*time.Second
+	case "tracker":
+		n.Sigma, n.Tau = 3, 30*time.Second
+	case "phone":
+		n.Sigma, n.Tau = 6, 20*time.Second
+	case "city":
+		n.Sigma, n.Tau = 15, 20*time.Second
+	default:
+		return nil, "must be off, survey, tracker, phone, city, or settings like {sigma: 4, tau: 30s}"
+	}
+	return &n, ""
+}
+
 func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
-	base := l.movement(top, movement{
+	noise := defaultNoise
+	base := l.device(top, device{
 		mover:       byDefault("random"),
 		speedMin:    byDefault(8.0),
 		speedMax:    byDefault(36.0),
 		turnEvery:   byDefault(5 * time.Minute),
 		reportEvery: byDefault(max(time.Second, tick.val)),
+		noise:       byDefault(&noise),
 	})
 	entities := read(l, top, "entities", 100, intFrom(1))
 
@@ -213,7 +258,7 @@ func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
 	names := map[string]bool{}
 	total := 0
 	for _, item := range items {
-		sec := l.section(item, append([]string{"name", "count"}, movementKeys...), laterKeys)
+		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...), laterKeys)
 		if sec == nil {
 			continue
 		}
@@ -235,7 +280,7 @@ func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
 		} else {
 			total += count.val
 		}
-		groups = append(groups, l.group(name.val, count.val, l.movement(sec, base), tick))
+		groups = append(groups, l.group(name.val, count.val, l.device(sec, base), tick))
 	}
 	if total == 0 && l.err() == nil {
 		l.add(list, "need at least one device in total")
@@ -244,7 +289,7 @@ func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
 }
 
 // group checks the settings that depend on each other.
-func (l *loader) group(name string, count int, m movement, tick setting[time.Duration]) Group {
+func (l *loader) group(name string, count int, m device, tick setting[time.Duration]) Group {
 	if lo, hi := m.speedMin, m.speedMax; lo.ok && hi.ok && hi.val < lo.val {
 		if hi.set {
 			l.bad(hi.value, "must be at least speed-min, which is %v", lo.val)
@@ -263,6 +308,7 @@ func (l *loader) group(name string, count int, m movement, tick setting[time.Dur
 		Name: name, Count: count, Mover: m.mover.val,
 		SpeedMin: m.speedMin.val, SpeedMax: m.speedMax.val,
 		TurnEvery: m.turnEvery.val, ReportEvery: m.reportEvery.val,
+		Noise: m.noise.val,
 	}
 }
 

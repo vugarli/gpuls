@@ -15,4 +15,5 @@ type Device struct {
 	nextReport int64 // tick
 	nextTurn   int64 // tick, for RandomMover
 	move       rand.PCG
+	noise      noiseState
 }

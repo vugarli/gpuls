@@ -26,8 +26,11 @@ speed-min: 8                      # m/s
 speed-max: 30
 turn-every: 5m
 
+noise: {sigma: 4, tau: 30s}       # typical error in metres, and how long it lasts;
+                                  # or off, survey, tracker, phone, city
+
 # Use groups instead of entities for a mixed fleet. A group can override
-# mover, speed-min, speed-max, turn-every and report-every.
+# mover, speed-min, speed-max, turn-every, report-every and noise.
 # groups:
 #   - {name: taxis, count: 90}
 #   - {name: trucks, count: 10, speed-max: 14, report-every: 10s}

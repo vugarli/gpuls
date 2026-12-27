@@ -418,9 +418,9 @@ func TestConfigValidation(t *testing.T) {
 	truth.SimSpeedup = 1
 	truth.Truth = &Output{Sink: sink.DiscardSink{}, WhenSlow: sink.Drop}
 	for name, cfg := range map[string]Config{
-		"truth that drops": truth,
+		"truth that drops":              truth,
 		"report interval between ticks": interval,
-		"no sinks": testConfig(), "drop while unthrottled": drop, "negative speedup": negative,
+		"no sinks":                      testConfig(), "drop while unthrottled": drop, "negative speedup": negative,
 	} {
 		if _, err := NewEngine(cfg); err == nil {
 			t.Errorf("%s: expected an error", name)
