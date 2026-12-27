@@ -31,7 +31,7 @@ Covers F2. A mover decides where a device truly is at each tick. Noise and fault
   - `loop` (default): drive in a straight line to the first point and start again
   - `reverse`: drive the route backwards, then forwards again. Speed limits and stops stay with the same stretch and point
   - `park`: stop there for good, and keep reporting
-- A route needs at least two points, or one point with `end: park`, which parks a device at an exact place.
+- A route needs at least two different points, or one point with `end: park`, which parks a device at an exact place. A device that never moves has a seeded heading.
 - Devices sharing a route start at seeded places along it, so they don't move as one.
 
 ## Speed and stops
@@ -39,7 +39,9 @@ Covers F2. A mover decides where a device truly is at each tick. Noise and fault
 - Each device has a cruising speed drawn from `speed-min..speed-max`. It drives at the lower of that and the speed limit.
 - On a route, a device starts from standstill. Speed changes by at most `accel-max` when speeding up and `brake-max` when slowing down.
 - It brakes in advance for stops, turns and lower limits, so it is already slow enough when it gets there.
-- The sharper the turn, the slower it is taken; `turn-accel-max` sets how much. The position stays exactly on the line, so corners are not rounded. A U-turn is taken from standstill.
+- The sharper the turn, the slower it is taken; `turn-accel-max` sets how much: `sqrt(turn-accel-max × radius)`. The position stays exactly on the line, so corners are not rounded. A U-turn is taken from standstill.
+- The radius is that of an arc that passes 4 m from the corner, `4 / (1/cos(turn/2) - 1)`, a starting guess. It is capped by an arc that starts halfway along the shorter stretch, `length / 2 / tan(turn/2)`, so many small turns count as the curve they form. A right angle is taken at 5.4 m/s.
+- Motion is exact within a tick, so `tick` only decides when it is sampled.
 - While stopped, true speed is 0 and true heading keeps its last value. The reported heading can still wander, see noise.md.
 
 ## Ready for roads
@@ -61,7 +63,7 @@ The `route` mover is the follower with a source that repeats the scenario's poin
 - A route may cross longitude ±180 and takes the shorter way round. A `bbox` may not cross it.
 - `random` and `still` reject a `bbox` that touches a pole.
 - A device that passes several short segments in one tick handles each of them.
-- Two equal points in a row are accepted and skipped.
+- Two equal points in a row are accepted and skipped. Their stops add up, and the last one's speed limit applies.
 
 ## Acceptance checks
 

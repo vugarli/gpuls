@@ -36,7 +36,7 @@ func mustLoad(t *testing.T, text string, flags map[string][]string) *Scenario {
 
 func TestDefaults(t *testing.T) {
 	s := mustLoad(t, base, nil)
-	want := []Group{{Name: "device", Count: 100, Mover: "random", SpeedMin: 8, SpeedMax: 36,
+	want := []Group{{Name: "device", Count: 100, Mover: "random", SpeedMin: 8, SpeedMax: 36, Limits: sim.Limits{Accel: 2.5, Brake: 4, Turn: 3},
 		TurnEvery: 5 * time.Minute, ReportEvery: time.Second, Noise: &sim.Noise{Sigma: 4, Tau: 30 * time.Second, SpeedSigma: 0.2}}}
 	if !reflect.DeepEqual(s.Groups, want) {
 		t.Errorf("got %+v", s.Groups)
@@ -64,12 +64,15 @@ speed-max: 20
 report-every: 2s
 groups:
   - {name: taxis, count: 9}
-  - {name: trucks, count: 1, speed-max: 14, report-every: 10s, turn-every: 1m, noise: city}
+  - {name: trucks, count: 1, speed-max: 14, accel-max: 1.2, report-every: 10s, turn-every: 1m, noise: city}
 noise: off
 `, map[string][]string{"speed-max": {"30"}, "speed-min": {"5"}})
 	want := []Group{
-		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second, nil, nil},
-		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second, &sim.Noise{Sigma: 15, Tau: 20 * time.Second, SpeedSigma: 0.2}, nil},
+		{Name: "taxis", Count: 9, Mover: "random", Limits: sim.Limits{Accel: 2.5, Brake: 4, Turn: 3},
+			SpeedMin: 5, SpeedMax: 30, TurnEvery: 5 * time.Minute, ReportEvery: 2 * time.Second},
+		{Name: "trucks", Count: 1, Mover: "random", Limits: sim.Limits{Accel: 1.2, Brake: 4, Turn: 3},
+			SpeedMin: 5, SpeedMax: 14, TurnEvery: time.Minute, ReportEvery: 10 * time.Second,
+			Noise: &sim.Noise{Sigma: 15, Tau: 20 * time.Second, SpeedSigma: 0.2}},
 	}
 	if !reflect.DeepEqual(s.Groups, want) {
 		t.Errorf("got  %+v\nwant %+v", s.Groups, want)
@@ -137,6 +140,35 @@ func TestClean(t *testing.T) {
 		t.Fatal("expected an error")
 	} else if _, clean := Load("demo.yaml", nil, true); clean == nil || clean.Error() != err.Error() {
 		t.Errorf("clean must not hide mistakes, got %v", clean)
+	}
+}
+
+// A fleet that only follows routes needs no bbox.
+func TestRoutes(t *testing.T) {
+	s := mustLoad(t, `
+sink: stdout://
+mover: route
+routes:
+  depot-loop:
+    points:
+      - {at: "49.8372,40.3701", stop: 5m}
+      - {at: "49.8671,40.4093", speed-limit: 8}
+  parked: {end: park, points: [{at: "-10,5"}]}
+brake-max: 3
+`, map[string][]string{"route": {"depot-loop"}})
+	if g := s.Groups[0]; g.Mover != "route" || g.Route != "depot-loop" || g.Limits != (sim.Limits{Accel: 2.5, Brake: 3, Turn: 3}) {
+		t.Errorf("got %+v", g)
+	}
+
+	l := &loader{}
+	root, err := l.parse([]byte("routes: {r: {end: reverse, points: [{at: \"1,2\", stop: 5m}, {at: \"3,-4\", speed-limit: 8}]}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := l.routes(l.section(value{node: root}, []string{"routes"}, nil))["r"].val
+	want := sim.Route{End: sim.Reverse, Points: []sim.Waypoint{{Lon: 1, Lat: 2, Stop: 5 * time.Minute}, {Lon: 3, Lat: -4, SpeedLimit: 8}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
 	}
 }
 
@@ -237,8 +269,36 @@ func TestProblems(t *testing.T) {
 		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
 		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
 		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
-		{"later features", base + "routes: {}", nil, "demo.yaml:3: routes: is not implemented yet"},
-		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random"},
+		{"later features", base + "report: r.json", nil, "demo.yaml:3: report: is not implemented yet"},
+		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random, route or still"},
+		{"still without an area", "sink: stdout://\nmover: still", nil, "demo.yaml: bbox: is needed by the still mover"},
+		{"route references", base + "routes: {a: {end: park, points: [{at: \"1,1\"}]}}\ngroups:\n  - {name: a, count: 1, mover: route}\n  - {name: b, count: 1, mover: route, route: b}\n  - {name: c, count: 1, mover: route, route: a}", nil,
+			"demo.yaml:5: groups[0].mover: route needs a route\n" +
+				"demo.yaml:6: groups[1].route: b is not the name of a route"},
+		{"routes", base + `mover: route
+route: a
+routes:
+  a: {points: [{at: "1,1"}, {at: "1,1"}]}
+  b: {end: stop}
+  c: {points: []}
+  d:
+    points:
+      - {at: "1;1", stop: -1s}
+      - {speed-limit: 0}
+      - {at: "0,90", speed: 3}
+  e: {end: reverse, points: {at: "1,1"}}
+`, nil,
+			"demo.yaml:6: routes.a.points: need at least two different points, or end: park\n" +
+				"demo.yaml:7: routes.b.end: stop must be loop, reverse or park\n" +
+				"demo.yaml:7: routes.b: needs points\n" +
+				"demo.yaml:8: routes.c.points: must not be empty\n" +
+				"demo.yaml:11: routes.d.points[0].at: 1;1 must be two numbers, lon,lat\n" +
+				"demo.yaml:11: routes.d.points[0].stop: -1s must not be negative\n" +
+				"demo.yaml:12: routes.d.points[1]: needs a place in at\n" +
+				"demo.yaml:12: routes.d.points[1].speed-limit: 0 must be above 0\n" +
+				"demo.yaml:13: routes.d.points[2].speed: unknown key\n" +
+				"demo.yaml:13: routes.d.points[2].at: 0,90 must have a longitude from -180 to 180, and a latitude between -90 and 90 that is not a pole\n" +
+				"demo.yaml:14: routes.e.points: need at least two different points, or end: park"},
 		{"flag", base, map[string][]string{"tick": {"abc"}}, "--tick: abc must be a time like 100ms, 30s or 5m"},
 		{"start", base + "start: yesterday", nil, "demo.yaml:3: start: yesterday must be an RFC 3339 time, like 2030-01-01T06:00:00Z"},
 
@@ -375,13 +435,13 @@ func TestStarterIsValid(t *testing.T) {
 
 	// The commented-out lines must work too, once entities makes way for groups.
 	text := strings.ReplaceAll(Starter, "\nentities:", "\n# entities:")
-	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# fault-log", "# show-faults", "# faults:", "#   dropout", "#   duplicate", "#   frozen", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
+	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# fault-log", "# show-faults", "# faults:", "#   dropout", "#   duplicate", "#   frozen", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {", "# routes:", "#   depot", "#     end", "#     points", "#       - {"} {
 		if !strings.Contains(text, "\n"+line) {
 			t.Fatalf("the starter has no line %q", line)
 		}
 		text = strings.ReplaceAll(text, "\n"+line, "\n"+strings.Replace(line, "# ", "", 1))
 	}
-	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || len(s.Sinks) != 3 || s.Config.Seed != 4558 {
+	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 3 || s.Config.Seed != 4558 {
 		t.Errorf("got %+v", s)
 	}
 }

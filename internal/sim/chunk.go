@@ -63,7 +63,7 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 		if g.Noise != nil {
 			noise = newNoiseModel(*g.Noise, cfg.TickDuration)
 		}
-		devices := cfg.newDevices(g, noise)
+		devices := cfg.newDevices(g, mover, noise)
 		for first := 0; first < len(devices); first += size {
 			c := &chunk{
 				first:       uint32(place + first),
@@ -85,7 +85,7 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	return chunks
 }
 
-func (sc *Config) newDevices(g Group, noise *noiseModel) []Device {
+func (sc *Config) newDevices(g Group, mover Mover, noise *noiseModel) []Device {
 	seed := uint64(sc.Seed)
 	every := int64(g.ReportEvery / sc.TickDuration)
 	rampTicks := float64(sc.RampUp / sc.TickDuration)
@@ -101,7 +101,8 @@ func (sc *Config) newDevices(g Group, noise *noiseModel) []Device {
 		d := &devices[i]
 		d.ID = g.Name + "-" + strconv.Itoa(i)
 		d.Lat, d.Lon = sc.World.RandomPoint(rng)
-		d.Speed = g.MinSpeed + rng.Float64()*(g.MaxSpeed-g.MinSpeed)
+		d.cruise = g.MinSpeed + rng.Float64()*(g.MaxSpeed-g.MinSpeed)
+		mover.Start(d, rng)
 		d.move = newPCG(seed, g.Name, i, "move")
 		if noise != nil {
 			noise.init(&d.noise, seed, g.Name, i)

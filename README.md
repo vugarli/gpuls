@@ -7,7 +7,7 @@ Gpuls simulates a fleet of moving GPS devices and streams their positions, to te
 - **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** Waypoint routes, HTTP, MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
+> **In development.** HTTP, MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -80,15 +80,18 @@ Settings come from a YAML file (`-c file`), from flags, or both. Flags have the 
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `bbox` | required | Area to drive in, `minLon,minLat,maxLon,maxLat` |
+| `bbox` | none | Area for the `random` and `still` movers, which need it: `minLon,minLat,maxLon,maxLat` |
 | `sink` | required | Where events go, see [Sinks](#sinks). Repeat the flag, or use a list in the file |
 | `truth` | off | Where true positions go, see [Ground truth](#ground-truth) |
 | `fault-log` | off | Where fault records go, see [Fault log](#fault-log) |
 | `show-faults` | false | List the faults that hit an event in the event itself, for debugging |
 | `entities`, `-n` | 100 | Number of devices, if there are no `groups` |
-| `mover` | `random` | How devices move. Only `random` for now: straight lines with random turns |
-| `speed-min`, `speed-max` | 8, 36 | Each device gets a constant speed in this range, m/s |
-| `turn-every` | 5m | Time between turns. A multiple of `tick` |
+| `mover` | `random` | How devices move: `random` drives straight lines with random turns, `route` follows a [route](#routes), `still` stays at a random place |
+| `speed-min`, `speed-max` | 8, 36 | Each device gets a cruising speed in this range, m/s |
+| `turn-every` | 5m | Time between turns of the `random` mover. A multiple of `tick` |
+| `route` | none | Name of the route to follow, for the `route` mover |
+| `accel-max`, `brake-max` | 2.5, 4 | Most a device on a route speeds up and slows down, m/s² |
+| `turn-accel-max` | 3 | Most sideways acceleration in turns, m/s². Lower means slower turns |
 | `report-every` | 1s, or `tick` if longer | How often each device reports. A multiple of `tick` |
 | `ramp-up` | 0 | Start the devices evenly over this time |
 | `seed` | random, printed | Same seed, same events |
@@ -98,6 +101,7 @@ Settings come from a YAML file (`-c file`), from flags, or both. Flags have the 
 | `speedup` | 1x | `1x` is real time, `10x` is ten times faster, `max` is unthrottled |
 | `workers`, `-w` | one per CPU | Parallel workers. Never changes the output |
 | `groups` | none | File only, see [Device groups](#device-groups) |
+| `routes` | none | File only, see [Routes](#routes) |
 | `noise` | on | File only, see [Noise](#noise) |
 | `faults` | none | File only, see [Faults](#faults) |
 
@@ -119,9 +123,18 @@ groups:
     speed-max: 20
   - name: trucks
     count: 100
+    mover: route
+    route: depot-loop
     speed-max: 14
     report-every: 10s
     noise: tracker
+
+routes:
+  depot-loop:
+    points:
+      - {at: "49.8372,40.3701", stop: 5m}
+      - {at: "49.8671,40.4093", speed-limit: 8}
+      - {at: "49.8520,40.3900"}
 
 noise: {sigma: 4, tau: 30s}
 faults:
@@ -145,7 +158,24 @@ demo.yaml:6: groups[1].speed-max: -3 must be above 0
 
 ### Device groups
 
-Each group needs a `name` and a `count`. It can override `mover`, `speed-min`, `speed-max`, `turn-every`, `report-every`, `noise` and `faults`. Resizing one group does not change the events of the others.
+Each group needs a `name` and a `count`. It can override `mover`, `speed-min`, `speed-max`, `turn-every`, `route`, `accel-max`, `brake-max`, `turn-accel-max`, `report-every`, `noise` and `faults`. Resizing one group does not change the events of the others.
+
+### Routes
+
+`routes` maps names to routes. Devices with `mover: route` start at random places along theirs, speed up and brake within their limits, and slow down for turns.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `points` | required | At least two different points, in driving order, joined by straight lines |
+| `end` | `loop` | After the last point: `loop` drives straight to the first and starts again, `reverse` drives back the same way, `park` stays there |
+
+| Setting of a point | Meaning |
+| --- | --- |
+| `at` | `lon,lat` |
+| `stop` | Time to stand there |
+| `speed-limit` | m/s, up to the next point |
+
+To park devices at an exact place, use one point and `end: park`.
 
 ### Noise
 

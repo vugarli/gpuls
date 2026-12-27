@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"math"
-	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -132,16 +131,11 @@ func TestNoiseAdvancesWithoutReports(t *testing.T) {
 	}
 }
 
-type still struct{}
-
-func (still) Step(*Device, *rand.Rand, int64) {}
-
 func TestStoppedDeviceHeading(t *testing.T) {
 	headings := func(n *Noise) map[float64]bool {
 		cfg := testConfig()
 		cfg.Groups = []Group{testGroup("device", 1)}
-		cfg.Groups[0].MinSpeed, cfg.Groups[0].MaxSpeed = 0, 0
-		cfg.Groups[0].Mover = func(World, time.Duration) Mover { return still{} }
+		cfg.Groups[0].Mover = StandStill()
 		cfg.Groups[0].Noise = n
 		seen := map[float64]bool{}
 		for _, e := range parse(t, output(t, cfg)) {

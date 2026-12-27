@@ -27,16 +27,20 @@ type Flag struct {
 // Flags lists every such key, in help order. The word in backquotes is the
 // kind of value.
 var Flags = []Flag{
-	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat` (required)"},
+	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat`, needed by the random and still movers"},
 	{"sink", "", "`address`: file://path, stdout:// or discard:// (required, repeatable)"},
 	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
 	{"fault-log", "", "`address` for one record per fault, takes the same as sink (default off)"},
 	{"show-faults", "", "list the faults that hit an event in the event itself, for debugging"},
 	{"entities", "n", "`number` of devices (default 100)"},
 	{"seed", "", "random seed, any `integer` (random if not set)"},
-	{"mover", "", "movement `model`: random (default random)"},
+	{"mover", "", "movement `model`: random, route or still (default random)"},
 	{"speed-min", "", "minimum speed in `m/s` (default 8)"},
 	{"speed-max", "", "maximum speed in `m/s` (default 36)"},
+	{"route", "", "`name` of the route that the route mover follows, from routes in the file"},
+	{"accel-max", "", "most a device on a route speeds up, in `m/s²` (default 2.5)"},
+	{"brake-max", "", "most a device on a route slows down, in `m/s²` (default 4)"},
+	{"turn-accel-max", "", "most sideways acceleration in the turns of a route, in `m/s²` (default 3)"},
 	{"turn-every", "", "`time` between turns of the random mover, a multiple of tick (default 5m)"},
 	{"report-every", "", "`time` between reports of a device, a multiple of tick (default 1s, or tick if longer)"},
 	{"ramp-up", "", "start devices evenly over this `time` (default 0)"},
@@ -49,8 +53,7 @@ var Flags = []Flag{
 
 // Keys that the specs define but that nothing implements yet.
 var (
-	laterKeys = []string{"routes", "report",
-		"route", "accel-max", "brake-max", "turn-accel-max"}
+	laterKeys     = []string{"report"}
 	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
 )
 
@@ -72,6 +75,8 @@ type Group struct {
 	Name                   string
 	Count                  int
 	Mover                  string
+	Route                  string // for the route mover only
+	Limits                 sim.Limits
 	SpeedMin, SpeedMax     float64
 	TurnEvery, ReportEvery time.Duration
 	Noise                  *sim.Noise // nil means off
@@ -91,7 +96,7 @@ type Sink struct {
 func Load(path string, flags map[string][]string, clean bool) (*Scenario, error) {
 	l := &loader{file: path}
 
-	known := []string{"groups", "noise", "faults"}
+	known := []string{"groups", "routes", "noise", "faults"}
 	for _, f := range Flags {
 		known = append(known, f.Name)
 	}
@@ -158,19 +163,33 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 		}
 	}
 
+	routes := l.routes(top)
 	var random bool
-	s.Groups, random = l.groups(top, tick, cfg.Seed)
+	s.Groups, random = l.groups(top, tick, cfg.Seed, routes)
 	if random && !clean {
 		s.RandomFaults = likelihoods(randomFaults(cfg.Seed))
 	}
+	needsArea := ""
 	for i := range s.Groups {
 		g := &s.Groups[i]
 		if clean {
 			g.Noise, g.Faults = nil, nil
 		}
+		var mover sim.MoverFactory
+		switch g.Mover {
+		case "random":
+			mover = sim.WalkRandom(g.TurnEvery)
+		case "route":
+			mover = sim.FollowRoute(routes[g.Route].val, g.Limits)
+		case "still":
+			mover = sim.StandStill()
+		}
+		if needsArea == "" && (g.Mover == "random" || g.Mover == "still") {
+			needsArea = g.Mover
+		}
 		cfg.Groups = append(cfg.Groups, sim.Group{
 			Name: g.Name, Count: g.Count,
-			Mover:    sim.WalkRandom(g.TurnEvery),
+			Mover:    mover,
 			MinSpeed: g.SpeedMin, MaxSpeed: g.SpeedMax,
 			ReportEvery: g.ReportEvery,
 			Noise:       g.Noise,
@@ -178,9 +197,8 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 		})
 	}
 
-	// Every mover there is so far needs the area.
-	if _, given := top["bbox"]; !given {
-		l.missing("bbox", "is needed by the random mover")
+	if _, given := top["bbox"]; !given && needsArea != "" {
+		l.missing("bbox", "is needed by the "+needsArea+" mover")
 	}
 	cfg.World = read(l, top, "bbox", sim.World{}, parseBBox).val
 
@@ -190,19 +208,25 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 
 // device holds the settings that a group can override.
 type device struct {
-	mover                  setting[string]
+	mover, route           setting[string]
 	speedMin, speedMax     setting[float64]
+	accel, brake, turn     setting[float64]
 	turnEvery, reportEvery setting[time.Duration]
 	noise                  setting[*sim.Noise]
 	faults                 setting[*faultPlan]
 }
 
-var deviceKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every", "noise", "faults"}
+var deviceKeys = []string{"mover", "speed-min", "speed-max", "route", "accel-max", "brake-max", "turn-accel-max",
+	"turn-every", "report-every", "noise", "faults"}
 
 // device reads a section over base, which supplies the settings it lacks.
 func (l *loader) device(from section, base device, inGroup bool) device {
 	return device{
 		mover:       readOver(l, from, "mover", base.mover, parseMover),
+		route:       readOver(l, from, "route", base.route, parseText),
+		accel:       readOver(l, from, "accel-max", base.accel, parseSpeed),
+		brake:       readOver(l, from, "brake-max", base.brake, parseSpeed),
+		turn:        readOver(l, from, "turn-accel-max", base.turn, parseSpeed),
 		speedMin:    readOver(l, from, "speed-min", base.speedMin, parseSpeed),
 		speedMax:    readOver(l, from, "speed-max", base.speedMax, parseSpeed),
 		turnEvery:   readOver(l, from, "turn-every", base.turnEvery, positiveDuration),
@@ -247,11 +271,14 @@ func parseNoise(s string) (*sim.Noise, string) {
 }
 
 // groups also returns whether any group uses random faults.
-func (l *loader) groups(top section, tick setting[time.Duration], seed int) (groups []Group, random bool) {
+func (l *loader) groups(top section, tick setting[time.Duration], seed int, routes map[string]setting[sim.Route]) (groups []Group, random bool) {
 	noise := defaultNoise
 	base := l.device(top, device{
 		mover:       byDefault("random"),
 		speedMin:    byDefault(8.0),
+		accel:       byDefault(2.5),
+		brake:       byDefault(4.0),
+		turn:        byDefault(3.0),
 		speedMax:    byDefault(36.0),
 		turnEvery:   byDefault((5*time.Minute + tick.val - 1) / tick.val * tick.val), // whole ticks
 		reportEvery: byDefault(max(time.Second, tick.val)),
@@ -264,7 +291,7 @@ func (l *loader) groups(top section, tick setting[time.Duration], seed int) (gro
 		if entities.val > maxDevices {
 			l.bad(entities.value, "must be at most %d", maxDevices)
 		}
-		groups = []Group{l.group("device", entities.val, base, tick)}
+		groups = []Group{l.group("device", entities.val, base, tick, routes)}
 		l.resolveFaults(groups, []setting[*faultPlan]{base.faults}, base.faults, seed)
 		return groups, base.faults.val != nil && base.faults.val.random
 	}
@@ -278,7 +305,7 @@ func (l *loader) groups(top section, tick setting[time.Duration], seed int) (gro
 	names := map[string]bool{}
 	total := 0
 	for _, item := range items {
-		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...), laterKeys)
+		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...), nil)
 		if sec == nil {
 			identified = false
 			continue
@@ -303,7 +330,7 @@ func (l *loader) groups(top section, tick setting[time.Duration], seed int) (gro
 		}
 		identified = identified && name.set && name.ok && count.set && count.ok
 		settings := l.device(sec, base, true)
-		groups = append(groups, l.group(name.val, count.val, settings, tick))
+		groups = append(groups, l.group(name.val, count.val, settings, tick, routes))
 		plans = append(plans, settings.faults)
 		random = random || settings.faults.val != nil && settings.faults.val.random
 	}
@@ -318,7 +345,26 @@ func (l *loader) groups(top section, tick setting[time.Duration], seed int) (gro
 }
 
 // group checks the settings that depend on each other.
-func (l *loader) group(name string, count int, m device, tick setting[time.Duration]) Group {
+func (l *loader) group(name string, count int, m device, tick setting[time.Duration], routes map[string]setting[sim.Route]) Group {
+	g := Group{
+		Name: name, Count: count,
+		SpeedMin: m.speedMin.val, SpeedMax: m.speedMax.val,
+		Limits:    sim.Limits{Accel: m.accel.val, Brake: m.brake.val, Turn: m.turn.val},
+		TurnEvery: m.turnEvery.val, ReportEvery: m.reportEvery.val,
+		Noise: m.noise.val,
+	}
+	if m.mover.ok {
+		g.Mover = m.mover.val
+	}
+	if g.Mover == "route" {
+		g.Route = m.route.val
+		if !m.route.set {
+			l.bad(m.mover.value, "needs a route")
+		}
+	}
+	if _, known := routes[m.route.val]; m.route.set && m.route.ok && !known {
+		l.bad(m.route.value, "is not the name of a route")
+	}
 	if lo, hi := m.speedMin, m.speedMax; lo.ok && hi.ok && hi.val < lo.val {
 		if hi.set {
 			l.bad(hi.value, "must be at least speed-min, which is %v", lo.val)
@@ -336,12 +382,7 @@ func (l *loader) group(name string, count int, m device, tick setting[time.Durat
 	if turn := m.turnEvery; tick.ok && turn.ok && turn.val%tick.val != 0 {
 		l.bad(turn.value, "must be a multiple of tick, which is %v", short(tick.val))
 	}
-	return Group{
-		Name: name, Count: count, Mover: m.mover.val,
-		SpeedMin: m.speedMin.val, SpeedMax: m.speedMax.val,
-		TurnEvery: m.turnEvery.val, ReportEvery: m.reportEvery.val,
-		Noise: m.noise.val,
-	}
+	return g
 }
 
 func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
@@ -449,14 +490,15 @@ func parseName(s string) (string, string) {
 
 func parseMover(s string) (string, string) {
 	switch s {
-	case "random":
+	case "random", "route", "still":
 		return s, ""
-	case "route", "still", "roads":
+	case "roads":
 		return "", "is a mover that is not implemented yet"
 	}
-	return "", "must be random"
+	return "", "must be random, route or still"
 }
 
+// parseSpeed is also used for accelerations.
 func parseSpeed(s string) (float64, string) {
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || v != v {

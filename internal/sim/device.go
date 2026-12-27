@@ -11,10 +11,19 @@ type Device struct {
 	Heading  float64 // degrees clockwise from north
 	Seq      uint64
 
+	cruise float64 // m/s, the speed it drives at if nothing limits it
+
 	start      int64 // tick the device appears at, for ramp-up
 	nextReport int64 // tick
 	nextTurn   int64 // tick, for RandomMover
 	move       rand.PCG
-	noise      noiseState
-	faults     *faultState // nil if no rule applies
+
+	// for follower
+	path  *path   // nil if there is none to follow
+	leg   int     // current one of path
+	along float64 // metres driven of it
+	wait  float64 // seconds left of a stop
+
+	noise  noiseState
+	faults *faultState // nil if no rule applies
 }

@@ -176,11 +176,15 @@ func summary(c *cobra.Command, s *scenario.Scenario) {
 		cfg.Seed, cfg.StartTime.Format(time.RFC3339), cfg.SimDuration, cfg.TickDuration, cfg.RampUp, speedup, cfg.Workers)
 	for _, g := range s.Groups {
 		noise := "off"
+		mover := g.Mover
+		if g.Route != "" {
+			mover += "  route=" + g.Route
+		}
 		if n := g.Noise; n != nil {
 			noise = fmt.Sprintf("%g m for %s, speed %g m/s", n.Sigma, n.Tau, n.SpeedSigma)
 		}
 		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s  noise=%s  faults=%s\n",
-			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery, noise, g.FaultNames())
+			g.Name, g.Count, mover, g.SpeedMin, g.SpeedMax, g.ReportEvery, noise, g.FaultNames())
 	}
 	if s.RandomFaults != "" {
 		fmt.Fprintf(w, "  random faults, to copy into a scenario:\n    faults: %s\n", s.RandomFaults)

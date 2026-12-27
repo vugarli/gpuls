@@ -39,7 +39,7 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 
 **Determinism:** everything random must come from the device's own streams, `newPCG(seed, group, number, stage)` in `seed.go`; use a new `stage` string for an independent stream. Never use global rand or wall-clock time in simulation logic: wall time is only for `SimSpeedup` throttling. The output bytes must not depend on the worker count.
 
-**Movement:** a `MoverFactory` builds one read-only `Mover` for all devices of a group; per-device state belongs in `Device`. `Step` updates the heading and calls the shared `advance`, which moves the device and reflects it off the `World` bounds.
+**Movement:** a `MoverFactory` builds one read-only `Mover` for all devices of a group; per-device state belongs in `Device`. `Start` prepares a new device, `Step` moves it by one tick. `RandomMover` uses `advance`, which reflects it off the `World` bounds. `follower` (`follower.go`) drives any `path` (`path.go`), whose braking limits are worked out once in `newPath`; a `pathSource` says which path comes next. Routes are one source (`route.go`), roads would be another.
 
 **Noise (`noise.go`):** `advance` runs every tick and `apply` only changes the reported event, after truth is recorded. In `chunk.run`, anything random must first point `c.src.PCG` at one of the device's own streams.
 

@@ -24,7 +24,7 @@ speedup: 1x                       # 1x is real time, 10x, or max
 # workers: 4                      # never changes the output
 
 entities: 100                     # number of devices, named device-0, device-1, ...
-mover: random
+mover: random                     # straight lines in bbox; or route, or still
 speed-min: 8                      # m/s
 speed-max: 30
 turn-every: 5m
@@ -40,8 +40,18 @@ noise: {sigma: 4, tau: 30s}       # typical error in metres, and how long it las
 #   frozen: {at: 1m, duration: 30s, share: 0.3}   # at a fixed time, 30% of devices
 
 # Use groups instead of entities for a mixed fleet. A group can override
-# mover, speed-min, speed-max, turn-every, report-every, noise and faults.
+# mover, route and its limits, speed-min, speed-max, turn-every, report-every,
+# noise and faults.
 # groups:
 #   - {name: taxis, count: 90}
-#   - {name: trucks, count: 10, speed-max: 14, report-every: 10s}
+#   - {name: trucks, count: 10, speed-max: 14, report-every: 10s, mover: route, route: depot}
+
+# Routes for the route mover. Points are lon,lat. At the end: loop, reverse or park.
+# routes:
+#   depot:
+#     end: loop
+#     points:
+#       - {at: "49.80,40.37", stop: 1m}
+#       - {at: "49.86,40.37", speed-limit: 8}   # m/s, up to the next point
+#       - {at: "49.86,40.42"}
 `

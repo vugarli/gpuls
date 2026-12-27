@@ -18,13 +18,13 @@ Target: 10,000 devices at 1 Hz on one laptop. Design headroom: 10x that without 
 
 Update this table in the same commit as the code. A feature is **done** only when the acceptance checks in its file pass as automated tests.
 
-**Next up:** waypoint movement (F2).
+**Next up:** HTTP sink and run report (F6, F8).
 
 | Feature | File | State | Works | Missing |
 | --- | --- | --- | --- | --- |
 | Engine | [architecture.md](architecture.md) | Done | Chunks, workers, encoders, sink queues, same bytes for any worker count | |
-| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, exit codes | Keys of features below, `${NAME}` (with HTTP) |
-| F2 Movement | [movement.md](movement.md) | Partly | `random` | `route`, `still` |
+| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, routes, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, exit codes | Keys of features below, `${NAME}` (with HTTP) |
+| F2 Movement | [movement.md](movement.md) | Done | `random`, `route`, `still`, path follower ready for roads | |
 | F3 Sensor noise | [noise.md](noise.md) | Done | Position, speed and heading noise, presets, per group | |
 | F4 Faults, fault log | [faults.md](faults.md) | Done | All ten faults, `random`, targets, `fault-log`, `show-faults` | |
 | F5 Ground truth | [outputs.md](outputs.md#ground-truth) | Done | `truth` output, one record per report | |

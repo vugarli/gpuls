@@ -8,8 +8,11 @@ import (
 
 // Mover moves a device by one tick. All devices of a group share one Mover, so
 // it must not change after creation; anything per device belongs in Device.
-// rng is the device's movement stream.
 type Mover interface {
+	// Start prepares a new device, which has a seeded place in the World and a
+	// cruising speed. rng is the stream these were drawn from.
+	Start(d *Device, rng *rand.Rand)
+	// Step gets the device's movement stream.
 	Step(d *Device, rng *rand.Rand, tick int64)
 }
 

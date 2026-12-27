@@ -73,7 +73,7 @@ fault-log: file://out/faults.jsonl
 | `report` | off | Path of the JSON run report, see outputs.md |
 
 - Flat keys match flag names. `groups`, `routes`, `noise`, `faults` and the settings of a sink exist only in the file. `--clean` and `--force` exist only as flags.
-- Today: `routes`, `report` and the route settings are rejected as not implemented yet.
+- Today: `report` is rejected as not implemented yet.
 
 ## Device groups
 

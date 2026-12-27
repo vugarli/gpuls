@@ -15,7 +15,7 @@ import (
 type Config struct {
 	Seed         int
 	Groups       []Group // in device order
-	World        World
+	World        World   // may be empty if no mover needs it
 	TickDuration time.Duration
 	StartTime    time.Time
 	SimSpeedup   float64       // 0 means unthrottled
@@ -69,7 +69,7 @@ func (sc Config) validate() error {
 	check(sc.SimSpeedup >= 0, "speedup can't be negative")
 	check(sc.SimDuration >= 0, "duration can't be negative")
 	check(sc.RampUp >= 0, "ramp-up can't be negative")
-	check(sc.World.MinLat < sc.World.MaxLat && sc.World.MinLong < sc.World.MaxLong, "the area is empty")
+	check(sc.World == World{} || sc.World.MinLat < sc.World.MaxLat && sc.World.MinLong < sc.World.MaxLong, "the area is empty")
 
 	check(len(sc.Groups) > 0, "at least one group is needed")
 	for _, g := range sc.Groups {

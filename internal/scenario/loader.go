@@ -243,6 +243,8 @@ func numberUpTo(highest float64) parser[float64] {
 	}
 }
 
+func parseText(s string) (string, string) { return s, "" }
+
 func parseDuration(s string) (time.Duration, string) {
 	d, err := time.ParseDuration(s)
 	if err != nil {

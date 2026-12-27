@@ -12,6 +12,8 @@ type RandomMover struct {
 	turnEvery int64
 }
 
+func (m *RandomMover) Start(d *Device, _ *rand.Rand) { d.Speed = d.cruise }
+
 func (m *RandomMover) Step(d *Device, rng *rand.Rand, tick int64) {
 	if tick >= d.nextTurn {
 		d.Heading = rng.Float64() * 360
