@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/vugarli/gpuls/internal/sim/models"
+	"github.com/vugarli/gpuls/internal/record"
 	"github.com/vugarli/gpuls/internal/sink"
 )
 
 type Engine struct {
 	config Config
+	stats  []sink.Stats
 }
 
 func NewEngine(cnfg Config) (*Engine, error) {
@@ -23,182 +26,111 @@ func NewEngine(cnfg Config) (*Engine, error) {
 	return &Engine{config: cnfg}, nil
 }
 
-func (e *Engine) spawn() []*Entity {
-	entities := make([]*Entity, e.config.Entities)
-	for i := range entities {
-		entRNG := newRNG(uint64(e.config.Seed), i, "entity")
-		ID := fmt.Sprintf("entity - %d", i)
-		lat, lon := e.config.World.RandomPoint(entRNG)
+// Stats returns the delivery counts of each sink, in the order of
+// Config.Sinks. Call it after Run.
+func (e *Engine) Stats() []sink.Stats { return e.stats }
 
-		entities[i] = &Entity{
-			ID:        ID,
-			Lat:       lat,
-			Lon:       lon,
-			EmitEvery: e.config.TickDuration,
-			Speed:     e.config.MinSpeed + entRNG.Float64()*(e.config.MaxSpeed-e.config.MinSpeed),
-			Heading:   entRNG.Float64() * 360,
-			Mode:      Mode(entRNG.Float64()),
-			rng:       entRNG,
-			mover:     e.config.Mover(entities[i], &e.config.World),
+// Run simulates until SimDuration is over or ctx is cancelled, then delivers
+// what is queued. After a cancel, delivery gets at most DrainTimeout.
+func (e *Engine) Run(ctx context.Context) error {
+	delivery, abort := context.WithCancel(context.Background())
+	defer abort()
+	defer context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(e.config.DrainTimeout):
+			abort()
+		case <-delivery.Done():
 		}
-	}
-	return entities
-}
+	})()
 
-type worker struct {
-	Id        int
-	entities  []*Entity
-	outBuffer []*models.Message
-	// will later add stuff related to fault injection, devices
-	// TODO truthOutBuffer
-}
-
-func (w *worker) tick(now time.Time, dt time.Duration) {
-	w.outBuffer = []*models.Message{}
-	for _, e := range w.entities {
-		e.Seq += 1
-		e.mover.Step(e, now, dt)
-
-		// TODO capture truth
-		// TODO apply noise
-		// TODO apply fault
-
-		//if e.NextEmit.IsZero() || !e.NextEmit.Before(now) && e.Mode != Offline {
-		if e.Mode != Offline {
-
-			// TODO When the entity becomes offline need to buffer events to later burst when it becomes online.
-			// NextEmit is far in the past so it would emit on every tick until caught up or emit burst
-			e.NextEmit = e.NextEmit.Add(e.EmitEvery)
-
-			w.outBuffer = append(w.outBuffer, &models.Message{
-				ObjectID: e.ID,
-				TS:       now,
-				Lat:      e.Lat,
-				Lon:      e.Lon,
-				Speed:    e.Speed,
-				Heading:  e.Heading,
-				Seq:      e.Seq,
-			})
+	// Sinks that need the same format share its encoder and batches.
+	var encoders []record.Encoder
+	format := make([]int, len(e.config.Sinks)) // index into encoders, by sink
+	queues := make([]*sink.Queue, len(e.config.Sinks))
+	for i, o := range e.config.Sinks {
+		enc := o.Sink.Encoder()
+		format[i] = slices.Index(encoders, enc)
+		if format[i] < 0 {
+			format[i] = len(encoders)
+			encoders = append(encoders, enc)
 		}
-	}
-}
-
-func (engine *Engine) Run(ctx context.Context) (err error) {
-
-	entities := engine.spawn()
-
-	numOfWorkers := engine.config.Workers
-
-	if numOfWorkers > len(entities) {
-		numOfWorkers = len(entities)
+		queues[i] = sink.NewQueue(delivery, o.Sink, o.Queue, o.WhenSlow)
 	}
 
-	shards := make([][]*Entity, numOfWorkers)
-	for i, e := range entities {
-		shards[i%engine.config.Workers] = append(shards[i%engine.config.Workers], e)
-	}
-
-	workers := make([]*worker, numOfWorkers)
-	for i, s := range shards {
-		workers[i] = &worker{
-			Id:       i,
-			entities: s,
-		}
-	}
-
-	out := make(chan []*models.Message, 5)
-	truth := make(chan []*models.Truth, 4)
-
-	sinkWg := sync.WaitGroup{}
-	sinkWg.Go(
-		func() {
-			for batch := range out {
-				for _, s := range engine.config.Sinks {
-					// TODO retry policy
-					if err := s.Send(context.Background(), batch); err != nil {
-						//report err
-					}
-				}
+	err := e.generate(ctx, e.spawn(encoders), func(chunks []*chunk) {
+		for i, q := range queues {
+			batches := make([]*sink.Batch, len(chunks))
+			for j, c := range chunks {
+				batches[j] = c.out[format[i]]
 			}
-		})
+			q.Push(ctx, batches)
+		}
+	})
 
-	truthSinkWg := sync.WaitGroup{}
-	truthSinkWg.Go(
-		func() {
-			for batch := range truth {
-				// TODO retry policy
-				if err := engine.config.TruthSink.Send(context.Background(), batch); err != nil {
-					//report err
+	errs := []error{err}
+	e.stats = make([]sink.Stats, len(queues))
+	for i, q := range queues {
+		if err := q.Close(delivery); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.config.Sinks[i].Name, err))
+		}
+		e.stats[i] = q.Stats()
+	}
+	return errors.Join(errs...)
+}
+
+// generate is the tick loop. It calls emit after every tick, when all chunks
+// have run. Chunks are in device order, so their output joined in that order
+// is sorted, however many workers there are.
+func (e *Engine) generate(ctx context.Context, chunks []*chunk, emit func([]*chunk)) error {
+	cfg := &e.config
+
+	var (
+		tick int64
+		next atomic.Int64 // next chunk to claim
+		wg   sync.WaitGroup
+	)
+	workers := min(cfg.Workers, len(chunks))
+	start := make(chan struct{})
+	defer close(start)
+	for range workers {
+		go func() {
+			for range start {
+				for i := next.Add(1) - 1; i < int64(len(chunks)); i = next.Add(1) - 1 {
+					chunks[i].run(tick, tick+1, cfg.StartTime, cfg.TickDuration)
 				}
+				wg.Done()
 			}
-		})
-
-	defer func() {
-		close(out)
-		close(truth)
-		err = errors.Join(err, closeSinks(&sinkWg, engine.config.Sinks...), closeSinks(&truthSinkWg, engine.config.TruthSink))
-	}()
+		}()
+	}
 
 	wallStart := time.Now()
-
-	for tick := 0; ; tick++ {
-
+	for ; ; tick++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-
-		simOffset := time.Duration(tick) * engine.config.TickDuration
-		simNow := engine.config.StartTime.Add(simOffset)
-		if engine.config.SimDuration > 0 && simOffset >= engine.config.SimDuration {
+		simOffset := time.Duration(tick) * cfg.TickDuration
+		if cfg.SimDuration > 0 && simOffset >= cfg.SimDuration {
 			return nil
 		}
 
-		// 0 unthrotled, 1 real-time, N Nx speedup
-		if speedup := engine.config.SimSpeedup; speedup > 0 {
-
-			wallTarget := wallStart.Add(time.Duration(float64(simOffset) / speedup))
-
-			if wait := time.Until(wallTarget); wait > 0 {
-				// Now user can cancel mid tick
+		// 0 unthrottled, 1 real-time, N Nx speedup
+		if cfg.SimSpeedup > 0 {
+			target := wallStart.Add(time.Duration(float64(simOffset) / cfg.SimSpeedup))
+			if wait := time.Until(target); wait > 0 {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-time.After(wait):
 				}
 			}
-
 		}
-		var wg sync.WaitGroup
-		for _, w := range workers {
-			wg.Add(1)
-			go func(w *worker) {
-				defer wg.Done()
-				w.tick(simNow, engine.config.TickDuration)
-			}(w)
+
+		next.Store(0)
+		wg.Add(workers)
+		for range workers {
+			start <- struct{}{}
 		}
 		wg.Wait()
-		outBuffer := []*models.Message{}
-
-		for _, w := range workers {
-			outBuffer = append(outBuffer, w.outBuffer...)
-		}
-
-		select {
-		case out <- outBuffer:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		emit(chunks)
 	}
-}
-
-// Waits for sinks to finish and closes them
-func closeSinks[P sink.Payload](sw *sync.WaitGroup, sinks ...sink.Sink[P]) error {
-	sw.Wait()
-	errs := make([]error, 0, len(sinks))
-	for _, s := range sinks {
-		if s != nil {
-			errs = append(errs, s.Close())
-		}
-	}
-	return errors.Join(errs...)
 }

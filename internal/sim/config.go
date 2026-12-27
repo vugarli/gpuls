@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"time"
 
-	"github.com/vugarli/gpuls/internal/sim/models"
 	"github.com/vugarli/gpuls/internal/sink"
 )
 
@@ -26,20 +26,18 @@ type Config struct {
 	MaxSpeed float64
 	MinSpeed float64
 
-	Sinks     []sink.Sink[*models.Message]
-	TruthSink sink.Sink[*models.Truth]
+	Sinks []Output
+
+	// How long queued events may still be delivered after a cancel.
+	DrainTimeout time.Duration
 }
 
-func (sc *Config) ConfigureMessageSinks(ms ...sink.Sink[*models.Message]) {
-	for _, s := range ms {
-		if s != nil {
-			sc.Sinks = append(sc.Sinks, s)
-		}
-	}
-}
-
-func (sc *Config) ConfigureTruthSink(ts sink.Sink[*models.Truth]) {
-	sc.TruthSink = ts
+// Output is a sink and how the engine feeds it.
+type Output struct {
+	Name     string // for reports
+	Sink     sink.Sink
+	Queue    int // most events waiting for the sink, 0 means sink.DefaultQueue
+	WhenSlow sink.WhenSlow
 }
 
 func validateWorkers(w int) error {
@@ -74,23 +72,25 @@ func (sc Config) validate() error {
 	errs = append(errs, validateWorld(sc.World))
 	errs = append(errs, validateSpeed(sc.MaxSpeed))
 	errs = append(errs, validateSpeed(sc.MinSpeed))
-	errs = append(errs, validateSimSpeedup(sc.MinSpeed))
+	errs = append(errs, validateSimSpeedup(sc.SimSpeedup))
 
-	if len(sc.Sinks) == 0 && sc.TruthSink == nil {
+	if len(sc.Sinks) == 0 {
 		errs = append(errs, fmt.Errorf("Need to configure at least one sink!"))
+	}
+	for _, o := range sc.Sinks {
+		if o.WhenSlow == sink.Drop && sc.SimSpeedup == 0 {
+			errs = append(errs, fmt.Errorf("%s: can't drop events in an unthrottled run, it has no target pace", o.Name))
+		}
 	}
 	return errors.Join(errs...)
 }
 
 func (sc *Config) applyDefaults() {
 	if sc.StartTime.IsZero() {
-		sc.StartTime = time.Date(2049, time.June, 30, 13, 30, 0, 0, time.Local).Truncate(sc.TickDuration)
+		sc.StartTime = time.Date(2049, time.June, 30, 13, 30, 0, 0, time.UTC)
 	}
 	if sc.TickDuration == 0 {
 		sc.TickDuration = time.Second
-	}
-	if sc.SimSpeedup < 0 {
-		sc.SimSpeedup = 0
 	}
 	if sc.Workers == 0 {
 		sc.Workers = runtime.NumCPU()
@@ -103,5 +103,14 @@ func (sc *Config) applyDefaults() {
 	}
 	if sc.Mover == nil {
 		sc.Mover = WalkRandom(time.Minute * 5)
+	}
+	if sc.DrainTimeout == 0 {
+		sc.DrainTimeout = 10 * time.Second
+	}
+	sc.Sinks = slices.Clone(sc.Sinks)
+	for i := range sc.Sinks {
+		if sc.Sinks[i].Queue == 0 {
+			sc.Sinks[i].Queue = sink.DefaultQueue
+		}
 	}
 }

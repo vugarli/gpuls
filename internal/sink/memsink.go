@@ -1,32 +1,34 @@
 package sink
 
 import (
+	"bytes"
 	"context"
-	"slices"
 	"sync"
+
+	"github.com/vugarli/gpuls/internal/record"
 )
 
-type MemSink[T any] struct {
-	mu    sync.Mutex
-	items []T
+// MemSink keeps the output in memory, for tests.
+type MemSink struct {
+	mu   sync.Mutex
+	data []byte
 }
 
-func NewMemSink[P Payload]() *MemSink[P] {
-	return &MemSink[P]{}
-}
+func (*MemSink) Encoder() record.Encoder { return record.JSON{} }
 
-func (s *MemSink[T]) Send(_ context.Context, b []T) error {
+func (s *MemSink) Send(_ context.Context, batches []*Batch) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items = append(s.items, b...)
-	return nil
-}
-func (s *MemSink[T]) Close() error {
+	for _, b := range batches {
+		s.data = append(s.data, b.Data...)
+	}
 	return nil
 }
 
-func (s *MemSink[T]) Items() []T {
+func (*MemSink) Close() error { return nil }
+
+func (s *MemSink) Bytes() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.items)
+	return bytes.Clone(s.data)
 }

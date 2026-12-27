@@ -1,43 +1,37 @@
 package sink
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
-
-	"github.com/vugarli/gpuls/internal/sim/models"
 )
 
-type StubFile struct {
-	contents []byte
-}
-
-func (s *StubFile) Write(b []byte) (int, error) {
-	s.contents = append(s.contents, b...)
-	return 0, nil
-}
-func (s *StubFile) Close() error { return nil }
-func (s *StubFile) Sync() error  { return nil }
-
-func TestFileSinkSend(t *testing.T) {
-	sf := StubFile{}
-	messages := []*models.Message{
-		{
-			ObjectID: "Id1",
-		},
-		{
-			ObjectID: "Id1",
-		},
+func TestFileSink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	s := NewFileSink(path)
+	for _, batches := range [][]*Batch{{batch("a\n"), batch("b\n", "c\n")}, {batch("d\n")}} {
+		if err := s.Send(context.Background(), batches); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	fs := &FileSink[*models.Message]{
-		fileHandler: &sf,
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
-
-	err := writeToFile(messages, fs)
-
+	got, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal("Unexpected error")
+		t.Fatal(err)
 	}
-	if len(sf.contents) != 2 {
-		t.Fatalf("Expected %d got %d number of entries", len(messages), len(sf.contents))
+	if string(got) != "a\nb\nc\nd\n" {
+		t.Errorf("got %q", got)
 	}
+}
+
+func batch(lines ...string) *Batch {
+	b := &Batch{}
+	for i, l := range lines {
+		b.Data = append(b.Data, l...)
+		b.Lines = append(b.Lines, Line{Device: uint32(i), End: uint32(len(b.Data))})
+	}
+	return b
 }

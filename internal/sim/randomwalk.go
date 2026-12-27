@@ -1,31 +1,27 @@
 package sim
 
-import "time"
+import (
+	"math/rand/v2"
+	"time"
+)
 
-/*
-	Steps entity in random directions
-
-
-*/
-
+// RandomMover drives straight lines, with a new random heading every turnEvery ticks.
 type RandomMover struct {
-	ChangeHeadingEvery time.Duration
-	world              World
+	world     World
+	tick      time.Duration
+	turnEvery int64
 }
 
-// Changes heading every x minute
-func (rw *RandomMover) Step(e *Entity, now time.Time, dx time.Duration) {
-	if e.HeadingUntil.IsZero() || e.HeadingUntil.After(now) {
-		e.Heading = e.rng.Float64() * 360
-		e.HeadingUntil = now.Add(time.Minute * rw.ChangeHeadingEvery)
+func (m *RandomMover) Step(d *Device, rng *rand.Rand, tick int64) {
+	if tick >= d.nextTurn {
+		d.Heading = rng.Float64() * 360
+		d.nextTurn = tick + m.turnEvery
 	}
-	advance(e, dx, rw.world)
+	advance(d, m.tick, &m.world)
 }
 
-func WalkRandom(changeHeadingEvery time.Duration) MoverFactory {
-
-	return func(e *Entity, w *World) Mover {
-		return &RandomMover{ChangeHeadingEvery: changeHeadingEvery, world: *w}
+func WalkRandom(turnEvery time.Duration) MoverFactory {
+	return func(w World, tick time.Duration) Mover {
+		return &RandomMover{world: w, tick: tick, turnEvery: max(1, int64(turnEvery/tick))}
 	}
-
 }

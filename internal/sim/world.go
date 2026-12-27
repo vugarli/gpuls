@@ -21,7 +21,7 @@ func (w *World) RandomPoint(rng *rand.Rand) (float64, float64) {
 }
 
 // Reflect from boundary of the world
-func (w *World) Reflect(e *Entity) {
+func (w *World) Reflect(e *Device) {
 	if e.Lat > w.MaxLat {
 		e.Lat = 2*w.MaxLat - e.Lat
 		e.Heading = 180 - e.Heading

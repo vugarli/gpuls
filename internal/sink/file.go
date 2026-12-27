@@ -2,53 +2,61 @@ package sink
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"os"
+
+	"github.com/vugarli/gpuls/internal/record"
 )
 
-type FileSink[P Payload] struct {
-	FilePath    string
-	fileHandler WriterCloserSyncer
+// WriterSink writes JSON Lines to a writer it does not own, such as stdout.
+type WriterSink struct {
+	w   io.Writer
+	buf []byte
 }
 
-func NewFileSink[P Payload](path string) *FileSink[P] {
-	return &FileSink[P]{FilePath: path}
-}
+func NewWriterSink(w io.Writer) *WriterSink { return &WriterSink{w: w} }
 
-type WriterCloserSyncer interface {
-	io.WriteCloser
-	Sync() error
-}
+func (*WriterSink) Encoder() record.Encoder { return record.JSON{} }
 
-func (f *FileSink[P]) Send(ctx context.Context, batch []P) error {
-	var err error
-	var file *os.File
-	if f.fileHandler == nil {
-		if file, err = os.OpenFile(f.FilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err != nil {
-			return err
-		}
-		f.fileHandler = file
+// Send joins the batches first, to make one write call instead of many.
+func (s *WriterSink) Send(_ context.Context, batches []*Batch) error {
+	s.buf = s.buf[:0]
+	for _, b := range batches {
+		s.buf = append(s.buf, b.Data...)
 	}
-	return writeToFile(batch, f)
-}
-
-func (f *FileSink[P]) Close() error {
-	if f.fileHandler == nil {
-		return nil
-	}
-
-	err := f.fileHandler.Close()
-	f.fileHandler = nil
-
+	_, err := s.w.Write(s.buf)
 	return err
 }
 
-func writeToFile[P Payload](batch []P, f *FileSink[P]) error {
-	for _, message := range batch {
-		if err := json.NewEncoder(f.fileHandler).Encode(message); err != nil {
+func (*WriterSink) Close() error { return nil }
+
+// FileSink appends JSON Lines to a file, which it opens on the first Send.
+type FileSink struct {
+	path string
+	file *os.File
+	out  *WriterSink
+}
+
+func NewFileSink(path string) *FileSink { return &FileSink{path: path} }
+
+func (*FileSink) Encoder() record.Encoder { return record.JSON{} }
+
+func (s *FileSink) Send(ctx context.Context, batches []*Batch) error {
+	if s.file == nil {
+		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
 			return err
 		}
+		s.file, s.out = f, NewWriterSink(f)
 	}
-	return f.fileHandler.Sync()
+	return s.out.Send(ctx, batches)
+}
+
+func (s *FileSink) Close() error {
+	if s.file == nil {
+		return nil
+	}
+	err := s.file.Close()
+	s.file = nil
+	return err
 }

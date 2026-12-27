@@ -30,7 +30,7 @@ func newRun() *cobra.Command {
   gpulse run -c myconfig.yaml -n 3400 --speedup max`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			engine, counters, err := o.build(c)
+			engine, outputs, err := o.build(c)
 			if err != nil {
 				return err
 			}
@@ -41,21 +41,21 @@ func newRun() *cobra.Command {
 				fmt.Fprintln(c.ErrOrStderr(), "interrupted")
 			}
 
-			var failed uint64
-			for _, s := range counters {
-				fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d\n", s.name, s.sent, s.failed)
-				if s.firstErr != nil {
-					fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", s.firstErr)
+			var lost uint64
+			for i, s := range engine.Stats() {
+				fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", outputs[i].Name, s.Sent, s.Failed, s.Dropped)
+				if s.FirstErr != nil {
+					fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", s.FirstErr)
 				}
-				failed += s.failed
+				lost += s.Failed + s.Dropped
 			}
 
 			// Ctrl+C is a normal way to stop; a failed close is not.
 			if err != nil && err.Error() != context.Canceled.Error() {
 				return err
 			}
-			if failed > 0 {
-				return fmt.Errorf("%d messages were not delivered", failed)
+			if lost > 0 {
+				return fmt.Errorf("%d events were not delivered", lost)
 			}
 			return nil
 		},

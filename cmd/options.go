@@ -31,13 +31,13 @@ func (o *options) addFlags(c *cobra.Command) {
 	f := c.Flags()
 	f.SortFlags = false
 	f.StringVar(&o.bbox, "bbox", "", "area as minLon,minLat,maxLon,maxLat (required)")
-	f.StringArrayVar(&o.sinks, "sink", nil, "file://path or discard:// (required, repeatable)")
+	f.StringArrayVar(&o.sinks, "sink", nil, "file://path, stdout:// or discard:// (required, repeatable)")
 	f.Uint64VarP(&o.entities, "entities", "n", 100, "number of entities")
 	f.IntVar(&o.seed, "seed", 0, "random seed (random if not set)")
 	f.StringVar(&o.mover, "mover", "random", "movement model: random")
 	f.Float64Var(&o.speedMin, "speed-min", 8, "minimum speed, m/s")
 	f.Float64Var(&o.speedMax, "speed-max", 36, "maximum speed, m/s")
-	f.StringVar(&o.start, "start", "", "simulated start, RFC 3339 (default: engine's)")
+	f.StringVar(&o.start, "start", "", "simulated start, RFC 3339 (default 2049-06-30T13:30:00Z)")
 	f.DurationVar(&o.duration, "duration", time.Minute, "simulated run length, 0 = until Ctrl+C")
 	f.DurationVar(&o.tick, "tick", time.Second, "simulated time per step")
 	f.StringVar(&o.speedup, "speedup", "1x", "1x is real time, 10x, or max")
@@ -46,7 +46,7 @@ func (o *options) addFlags(c *cobra.Command) {
 }
 
 // merges flags over the config file and returns a ready engine.
-func (o *options) build(c *cobra.Command) (*sim.Engine, []*countingSink, error) {
+func (o *options) build(c *cobra.Command) (*sim.Engine, []sim.Output, error) {
 	path, err := c.Flags().GetString("config")
 	if err != nil {
 		return nil, nil, err
@@ -60,7 +60,7 @@ func (o *options) build(c *cobra.Command) (*sim.Engine, []*countingSink, error) 
 		o.seed = rand.IntN(1_000_000)
 	}
 
-	cfg, counters, err := o.simConfig()
+	cfg, err := o.simConfig()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -68,7 +68,7 @@ func (o *options) build(c *cobra.Command) (*sim.Engine, []*countingSink, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	return engine, counters, nil
+	return engine, cfg.Sinks, nil
 }
 
 // copies file values into flags not given on the command line,
@@ -111,7 +111,7 @@ func applyFile(c *cobra.Command, path string) error {
 
 // validates the values and reports every problem at once.
 // It is stricter than the engine, which replaces some zero values with defaults.
-func (o *options) simConfig() (sim.Config, []*countingSink, error) {
+func (o *options) simConfig() (sim.Config, error) {
 	var errs []error
 	check := func(ok bool, format string, args ...any) {
 		if !ok {
@@ -162,11 +162,9 @@ func (o *options) simConfig() (sim.Config, []*countingSink, error) {
 
 	sinks, err := newSinks(o.sinks)
 	errs = append(errs, err)
-	for _, s := range sinks {
-		cfg.ConfigureMessageSinks(s)
-	}
+	cfg.Sinks = sinks
 
-	return cfg, sinks, errors.Join(errs...)
+	return cfg, errors.Join(errs...)
 }
 
 func parseBBox(s string) (sim.World, error) {

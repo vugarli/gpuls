@@ -1,17 +1,14 @@
 package sink
 
-import "context"
+import (
+	"context"
 
-func NewDiscardSink[P Payload]() *DiscardSink[P] {
-	return &DiscardSink[P]{}
-}
+	"github.com/vugarli/gpuls/internal/record"
+)
 
-type DiscardSink[T any] struct{}
+// DiscardSink throws events away, to measure generation and encoding.
+type DiscardSink struct{}
 
-func (DiscardSink[T]) Send(ctx context.Context, batch []T) error {
-	return nil
-}
-
-func (DiscardSink[T]) Close() error {
-	return nil
-}
+func (DiscardSink) Encoder() record.Encoder              { return record.JSON{} }
+func (DiscardSink) Send(context.Context, []*Batch) error { return nil }
+func (DiscardSink) Close() error                         { return nil }
