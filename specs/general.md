@@ -18,7 +18,7 @@ Target: 10,000 devices at 1 Hz on one laptop. Design headroom: 10x that without 
 
 Update this table in the same commit as the code. A feature is **done** only when the acceptance checks in its file pass as automated tests.
 
-**Next up:** `verify` (F9).
+**Next up:** MQTT, then Tile38 (F6).
 
 | Feature | File | State | Works | Missing |
 | --- | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ Update this table in the same commit as the code. A feature is **done** only whe
 | F6 Event format, sinks | [outputs.md](outputs.md) | Partly | File, stdout, discard, HTTP, `show-faults` | MQTT, Tile38 |
 | F7 Roads | [roads.md](roads.md) | Postponed | | |
 | F8 Run report | [outputs.md](outputs.md#run-report) | Done | Report on stderr and with `--report`, progress line | |
-| F9 Verify | [outputs.md](outputs.md#verify) | Not started | | |
+| F9 Verify | [outputs.md](outputs.md#verify) | Done | `gpulse verify`, `--dedup`, `--limit` | |
 
 ## Order of work
 

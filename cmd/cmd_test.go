@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -253,4 +254,73 @@ func TestExitCodesAndFiles(t *testing.T) {
 	if again, err := os.ReadFile("a.jsonl"); err != nil || !bytes.Equal(again, first) {
 		t.Errorf("a repeated run with --force gave another file (%v)", err)
 	}
+}
+
+func TestVerify(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const text = `
+bbox: "1,1,2,2"
+duration: 2m
+speedup: max
+seed: 1
+sink: file://sent.jsonl
+faults: {duplicate: {probability: 0.05}, reorder: {probability: 0.05}, dropout: {per-hour: 20}}
+`
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("s.yaml", text)
+	if code, out := gpulse(t, "run -c s.yaml"); code != 0 {
+		t.Fatal(out)
+	}
+	expect := func(args string, code int, contains string) {
+		t.Helper()
+		if got, out := gpulse(t, "verify --sent sent.jsonl "+args); got != code || !strings.Contains(out, contains) {
+			t.Errorf("verify %s\nexit %d, want %d and %q in:\n%.500s", args, got, code, contains, out)
+		}
+	}
+	data, err := os.ReadFile("sent.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.SplitAfter(string(data), "\n")
+	all = all[:len(all)-1]
+	name := func(line string) string {
+		var e struct {
+			ID  string
+			Seq uint64
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("  %s  seq %d", e.ID, e.Seq)
+	}
+
+	expect("--received sent.jsonl", 0, "missing=0  unexpected=0  repeated=0")
+	unique := slices.Compact(slices.Clone(all)) // copies follow the original
+	if len(unique) == len(all) {
+		t.Fatal("the run has no duplicates")
+	}
+	write("unique.jsonl", strings.Join(unique, ""))
+	expect("--received unique.jsonl --dedup", 0, "missing=0")
+	expect("--received unique.jsonl", 1, "received 1 of 2")
+	expect("--received sent.jsonl --dedup", 1, "received 2 times instead of 1")
+
+	// Any single event that is removed or added is named.
+	for _, i := range []int{0, len(all) / 2, len(all) - 1} {
+		write("less.jsonl", strings.Join(slices.Delete(slices.Clone(all), i, i+1), ""))
+		expect("--received less.jsonl", 1, "missing   "+name(all[i]))
+		write("more.jsonl", string(data)+all[i])
+		expect("--received more.jsonl", 1, "repeated  "+name(all[i]))
+	}
+	write("more.jsonl", string(data)+`{"id":"ghost","seq":3}`)
+	expect("--received more.jsonl", 1, "unexpected  ghost  seq 3")
+
+	expect("--received none.jsonl", 2, "none.jsonl")
+	expect("--received s.yaml", 2, "s.yaml:2: is not a JSON object")
+	expect("--received sent.jsonl --limit -1", 2, "--limit")
+	expect("", 2, `"received" not set`)
 }

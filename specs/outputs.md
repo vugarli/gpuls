@@ -146,11 +146,12 @@ Compares the events your backend stored with the events the run emitted, which t
 gpulse verify --sent out/events.jsonl --received stored.jsonl
 ```
 
-- `--sent` is what a file sink wrote during the run. `--received` is an export from your backend as JSON Lines, where each line needs only `id` and `seq`. Order does not matter.
+- `--sent` is what a file sink wrote during the run. `--received` is an export from your backend as JSON Lines, where each line needs only `id` and `seq`. Order does not matter. Both are JSON Lines; a line without them, or a `--sent` file without events, is an error (exit code 2).
 - It lists events that are:
-  - **missing:** sent, but not received
+  - **missing:** received less often than sent, so a lost copy counts too
   - **unexpected:** received, but never sent
   - **repeated:** received more often than sent
+- Events of one device in a row with the same problem share a line, such as `seq 601-900`. Lines are ordered by problem, then device, then sequence number. At most `--limit` lines are listed for each problem, 100 by default and 0 for all. A last line has the totals, which count every copy.
 - With `--dedup`, each event must be received exactly once, however often it was sent. This tests a backend that removes duplicates.
 - It compares identity only, not positions or other values.
 - The file sink sees every event, so events that failed or were dropped on the way to the backend show up as missing. Check the run report first.

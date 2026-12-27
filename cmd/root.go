@@ -25,7 +25,7 @@ func newRoot() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newRun(), newValidate(), newInit())
+	root.AddCommand(newRun(), newValidate(), newInit(), newVerify())
 	return root
 }
 

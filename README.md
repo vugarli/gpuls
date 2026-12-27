@@ -7,7 +7,7 @@ Gpuls simulates a fleet of moving GPS devices and streams their positions, to te
 - **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
+> **In development.** MQTT and Tile38 output is planned. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -63,6 +63,7 @@ Everything else, such as the settings, progress and the [run report](#run-report
 | `gpulse run` | Runs a simulation |
 | `gpulse validate` | Checks the settings without running. Takes the same settings as `run` |
 | `gpulse init [file]` | Writes a commented starter scenario, `gpulse.yaml` by default |
+| `gpulse verify` | Compares what your backend stored with what was sent, see [Verify](#verify) |
 
 `run` and `init` stop if an output file already exists. `--force` (`-f`) overwrites it.
 
@@ -71,7 +72,7 @@ Ctrl+C stops a run. Events that are already queued get up to 10 seconds to be de
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success, or stopped with Ctrl+C and nothing was lost |
-| 1 | Records failed or were dropped, or another error during the run |
+| 1 | Records failed or were dropped, `verify` found differences, or another error during the run |
 | 2 | Invalid settings, or an output file that already exists |
 
 ## Settings
@@ -309,6 +310,34 @@ If faults hit, a last line counts them by type. Unless `speedup` is `max`, a pro
 `truth` writes where each device really was at every report, before noise and faults. Records look like events, with `"mode":"moving"` or `"mode":"stopped"` at the end. Match them to events by `id` and `seq`. A record without an event was lost to a fault.
 
 Truth files get large. You can also leave `truth` off and get the true positions later, by running the same scenario and seed with `--clean`.
+
+### Verify
+
+Checks that your backend stored every event. Write the events to a file during the run, next to the sink that feeds the backend, then export what the backend stored as JSON Lines. Only `id` and `seq` of each line count, and the order does not matter.
+
+```sh
+./gpulse verify --sent events.jsonl --received stored.jsonl
+```
+
+```
+missing     taxis-7  seq 601-900
+missing     taxis-9  seq 14  received 1 of 2
+repeated    trucks-3  seq 5  received 2 times instead of 1
+sent=54000  received=53700  missing=301  unexpected=0  repeated=1
+```
+
+| Problem | Meaning |
+| --- | --- |
+| `missing` | Received less often than sent |
+| `unexpected` | Never sent |
+| `repeated` | Received more often than sent |
+
+| Flag | Meaning |
+| --- | --- |
+| `--dedup` | Expect every event once, however often it was sent. For a backend that removes duplicates |
+| `--limit` | Most lines to list for each problem, 100 by default, 0 = all |
+
+The exit code is 0 if nothing is found and 1 otherwise, so it can end a CI test. Events that failed or were dropped during the run are missing too, so check the [run report](#run-report) first.
 
 ## Development
 
