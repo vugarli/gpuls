@@ -4,40 +4,54 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
+	"github.com/vugarli/gpuls/internal/scenario"
 	"github.com/vugarli/gpuls/internal/sim"
 	"github.com/vugarli/gpuls/internal/sink"
 )
 
-func newSinks(specs []string) ([]sim.Output, error) {
-	if len(specs) == 0 {
-		return nil, errors.New("at least one --sink is required")
-	}
-	var out []sim.Output
+// openSinks creates the output files. It looks at all of them first, so that
+// one existing file stops the run before any other is created or emptied.
+func openSinks(specs []scenario.Sink, force bool) ([]sim.Output, error) {
 	var errs []error
-	seen := map[string]bool{}
-	for _, spec := range specs {
-		var s sink.Sink
-		scheme, rest, _ := strings.Cut(spec, "://")
-		switch {
-		case seen[spec]:
-			errs = append(errs, fmt.Errorf("--sink %q is listed twice", spec))
-		case scheme == "file" && rest != "":
-			s = sink.NewFileSink(rest)
-		case spec == "stdout://":
-			s = sink.NewWriterSink(os.Stdout)
-		case spec == "discard://":
-			s = sink.DiscardSink{}
-		case scheme == "http", scheme == "https", scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
-			errs = append(errs, fmt.Errorf("--sink %q: this sink is not implemented yet", spec))
-		default:
-			errs = append(errs, fmt.Errorf("--sink %q: use file://path, stdout:// or discard://", spec))
+	for _, s := range specs {
+		if s.File == "" || force {
+			continue
 		}
-		seen[spec] = true
-		if s != nil {
-			out = append(out, sim.Output{Name: spec, Sink: s})
+		if _, err := os.Lstat(s.File); err == nil {
+			errs = append(errs, fmt.Errorf("%s already exists (use --force to overwrite)", s.File))
 		}
 	}
-	return out, errors.Join(errs...)
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+
+	var out []sim.Output
+	for _, s := range specs {
+		o := sim.Output{Name: s.Address, Queue: s.Queue, WhenSlow: s.WhenSlow}
+		switch {
+		case s.File != "":
+			f, err := sink.NewFileSink(s.File, force)
+			if err != nil {
+				return nil, errors.Join(err, closeSinks(out))
+			}
+			o.Sink = f
+		case s.Address == "stdout://":
+			o.Sink = sink.NewWriterSink(os.Stdout)
+		case s.Address == "discard://":
+			o.Sink = sink.DiscardSink{}
+		default:
+			return nil, errors.Join(fmt.Errorf("no sink for %s", s.Address), closeSinks(out))
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func closeSinks(outputs []sim.Output) error {
+	var errs []error
+	for _, o := range outputs {
+		errs = append(errs, o.Sink.Close())
+	}
+	return errors.Join(errs...)
 }

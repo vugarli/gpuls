@@ -76,7 +76,7 @@ All coordinates are `lon,lat`. `bbox` is `minLon,minLat,maxLon,maxLat`.
 Movement keys (`mover`, `speed-min` and so on) are listed in [movement.md](movement.md).
 
 - This extends today's flat config. Flat keys keep working and still match flag names. `groups`, `routes`, `noise`, `faults` and the settings of a sink exist only in the file. `--clean` and `--force` exist only as flags.
-- Today: the default start is in the machine's local time zone, so output differs between machines. Coordinates of exactly 0 are rejected; they must be accepted.
+- Today: `routes`, `noise`, `faults`, `show-faults`, `truth`, `fault-log`, `report` and the route settings are rejected as not implemented yet. `--clean` comes with noise.
 
 ## Device groups
 
@@ -107,8 +107,6 @@ Movement keys (`mover`, `speed-min` and so on) are listed in [movement.md](movem
 - References are checked too, such as an unknown route name, or a fault rule for an unknown group or device.
 - Two outputs may not write to the same file.
 
-Today: unknown keys fail with their name but no line number.
-
 ## CLI
 
 | Command | Does |
@@ -128,8 +126,6 @@ Today: unknown keys fail with their name but no line number.
 | 0 | Success, or stopped with Ctrl+C and nothing failed |
 | 1 | Events failed or were dropped, `verify` found differences, or an error during the run |
 | 2 | Invalid scenario or flags, or an output file that already exists |
-
-Today every error exits 1.
 
 ## Acceptance checks
 

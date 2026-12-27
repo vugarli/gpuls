@@ -2,6 +2,7 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,22 +10,39 @@ import (
 
 func TestFileSink(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	s := NewFileSink(path)
-	for _, batches := range [][]*Batch{{batch("a\n"), batch("b\n", "c\n")}, {batch("d\n")}} {
-		if err := s.Send(context.Background(), batches); err != nil {
-			t.Fatal(err)
+	write := func(force bool, sends ...[]*Batch) error {
+		s, err := NewFileSink(path, force)
+		if err != nil {
+			return err
+		}
+		for _, batches := range sends {
+			if err := s.Send(context.Background(), batches); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return s.Close()
+	}
+	check := func(want string) {
+		t.Helper()
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("got %q (%v), want %q", got, err, want)
 		}
 	}
-	if err := s.Close(); err != nil {
+
+	if err := write(false, []*Batch{batch("a\n"), batch("b\n", "c\n")}, []*Batch{batch("d\n")}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(path)
-	if err != nil {
+	check("a\nb\nc\nd\n")
+
+	if err := write(false); !errors.Is(err, os.ErrExist) {
+		t.Errorf("existing file: got %v", err)
+	}
+	check("a\nb\nc\nd\n")
+
+	if err := write(true, []*Batch{batch("e\n")}); err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "a\nb\nc\nd\n" {
-		t.Errorf("got %q", got)
-	}
+	check("e\n")
 }
 
 func batch(lines ...string) *Batch {

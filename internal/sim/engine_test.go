@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,14 +28,18 @@ type event struct {
 
 func testConfig(sinks ...sink.Sink) Config {
 	cfg := Config{
-		Seed: 42, Entities: 100, Workers: 4, World: sampleWorld(),
+		Seed: 42, Workers: 4, World: sampleWorld(),
 		TickDuration: time.Second, SimDuration: 20 * time.Second,
-		Mover: WalkRandom(5 * time.Second),
+		Groups: []Group{testGroup("device", 100)},
 	}
 	for i, s := range sinks {
 		cfg.Sinks = append(cfg.Sinks, Output{Name: fmt.Sprint("sink", i), Sink: s})
 	}
 	return cfg
+}
+
+func testGroup(name string, count int) Group {
+	return Group{Name: name, Count: count, Mover: WalkRandom(5 * time.Second), MinSpeed: 8, MaxSpeed: 36}
 }
 
 func run(t *testing.T, ctx context.Context, cfg Config) (*Engine, error) {
@@ -72,9 +77,11 @@ func parse(t *testing.T, data []byte) []event {
 }
 
 func TestSameBytesForAnyWorkerCount(t *testing.T) {
-	for _, n := range []uint64{1, 7, 100, 3000} {
+	for _, n := range []int{1, 7, 100, 3000} {
 		cfg := testConfig()
-		cfg.Entities = n
+		cfg.Groups = []Group{testGroup("a", n), testGroup("empty", 0), testGroup("b", 20)}
+		cfg.Groups[0].ReportEvery = 3 * time.Second
+		cfg.RampUp = 7 * time.Second
 		cfg.Workers = 1
 		want := output(t, cfg)
 		for _, workers := range []int{1, 3, 8} {
@@ -82,6 +89,68 @@ func TestSameBytesForAnyWorkerCount(t *testing.T) {
 			if !bytes.Equal(output(t, cfg), want) {
 				t.Errorf("%d devices: output with %d workers differs from 1 worker", n, workers)
 			}
+		}
+	}
+}
+
+func TestResizingAGroupLeavesOthersUnchanged(t *testing.T) {
+	trucks := func(taxis int) []event {
+		cfg := testConfig()
+		cfg.Groups = []Group{testGroup("taxis", taxis), testGroup("trucks", 20)}
+		cfg.Groups[1].ReportEvery = 4 * time.Second
+		return lo.Filter(parse(t, output(t, cfg)), func(e event, _ int) bool { return strings.HasPrefix(e.ID, "trucks-") })
+	}
+	a, b := trucks(3), trucks(700)
+	if len(a) != 100 || !slices.Equal(a, b) {
+		t.Errorf("trucks sent %d and %d events, or they differ", len(a), len(b))
+	}
+}
+
+func TestReportsAreSpreadOverSlots(t *testing.T) {
+	cfg := testConfig()
+	cfg.Groups = []Group{testGroup("device", 10_000)}
+	cfg.Groups[0].ReportEvery = time.Second
+	cfg.TickDuration = 100 * time.Millisecond
+	cfg.SimDuration = 3 * time.Second
+	events := parse(t, output(t, cfg))
+
+	perTick := lo.CountValuesBy(events, func(e event) time.Duration { return e.TS.Sub(cfg.StartTime) })
+	if len(perTick) != 30 {
+		t.Errorf("events in %d ticks, want 30", len(perTick))
+	}
+	for at, n := range perTick {
+		if n < 900 || n > 1100 {
+			t.Errorf("%v: %d events, want 1000 give or take 100", at, n)
+		}
+	}
+	for id, own := range lo.GroupBy(events, func(e event) string { return e.ID }) {
+		if len(own) != 3 || own[1].TS.Sub(own[0].TS) != time.Second || own[2].TS.Sub(own[1].TS) != time.Second {
+			t.Fatalf("%s does not report once a second: %+v", id, own)
+		}
+	}
+}
+
+func TestRampUp(t *testing.T) {
+	cfg := testConfig()
+	cfg.Groups = []Group{testGroup("a", 10), testGroup("b", 5)}
+	cfg.RampUp = 10 * time.Second
+	first := map[string]int{}
+	for _, e := range parse(t, output(t, cfg)) {
+		if _, seen := first[e.ID]; !seen {
+			first[e.ID] = int(e.TS.Sub(cfg.StartTime) / time.Second)
+			if e.Seq != 1 {
+				t.Errorf("%s starts at seq %d", e.ID, e.Seq)
+			}
+		}
+	}
+	for i := range 10 {
+		if got := first[fmt.Sprint("a-", i)]; got != i {
+			t.Errorf("a-%d starts at %ds, want %ds", i, got, i)
+		}
+	}
+	for i := range 5 {
+		if got := first[fmt.Sprint("b-", i)]; got != 2*i {
+			t.Errorf("b-%d starts at %ds, want %ds", i, got, 2*i)
 		}
 	}
 }
@@ -304,7 +373,10 @@ func TestConfigValidation(t *testing.T) {
 	drop.Sinks[0].WhenSlow = sink.Drop
 	negative := testConfig(sink.DiscardSink{})
 	negative.SimSpeedup = -1
+	interval := testConfig(sink.DiscardSink{})
+	interval.Groups[0].ReportEvery = 1500 * time.Millisecond
 	for name, cfg := range map[string]Config{
+		"report interval between ticks": interval,
 		"no sinks": testConfig(), "drop while unthrottled": drop, "negative speedup": negative,
 	} {
 		if _, err := NewEngine(cfg); err == nil {
@@ -324,12 +396,14 @@ func sampleWorld() World {
 }
 
 func BenchmarkEngine(b *testing.B) {
-	for _, n := range []uint64{100, 10_000, 100_000} {
+	for _, n := range []int{100, 10_000, 100_000} {
 		b.Run(fmt.Sprint("devices=", n), func(b *testing.B) {
 			cfg := testConfig(sink.DiscardSink{})
-			cfg.Entities, cfg.Workers = n, 8
-			ticks := int64(1_000_000/n) * int64(b.N)
-			cfg.SimDuration = time.Duration(ticks) * cfg.TickDuration
+			cfg.Groups = []Group{testGroup("device", n)}
+			cfg.Groups[0].ReportEvery = time.Second
+			cfg.TickDuration, cfg.Workers = 100*time.Millisecond, 8
+			seconds := 1_000_000 / n * b.N
+			cfg.SimDuration = time.Duration(seconds) * time.Second
 			e, err := NewEngine(cfg)
 			if err != nil {
 				b.Fatal(err)
@@ -338,7 +412,7 @@ func BenchmarkEngine(b *testing.B) {
 			if err := e.Run(context.Background()); err != nil {
 				b.Fatal(err)
 			}
-			b.ReportMetric(float64(ticks)*float64(n)/b.Elapsed().Seconds()/1e6, "Mevents/s")
+			b.ReportMetric(float64(seconds)*float64(n)/b.Elapsed().Seconds()/1e6, "Mevents/s")
 		})
 	}
 }

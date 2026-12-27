@@ -24,6 +24,25 @@ Design headroom: 10x that without redesigning the core.
 | [outputs.md](outputs.md) | F5, F6, F8, F9, event format, sinks, truth, report, verify | In scope |
 | [roads.md](roads.md) | F7, road maps and navigation | Postponed |
 
+## Progress
+
+Where the implementation stands. Update this table in the same commit as the code. A feature is **done** only when its acceptance checks pass as automated tests.
+
+**Next up:** ground truth (F5).
+
+| Feature | State | Works | Missing |
+| --- | --- | --- | --- |
+| Engine, see [architecture.md](architecture.md) | Done | Chunks, workers, encoders, sink queues, same bytes for any worker count | |
+| F1 Scenario file | Partly | Groups, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, exit codes | Keys of features below, `--clean` (with F3), `${NAME}` (with HTTP) |
+| F2 Movement | Partly | `random` | `route`, `still` |
+| F3 Noise | Not started | | |
+| F4 Faults, fault log | Not started | | |
+| F5 Ground truth | Not started | | |
+| F6 Outputs | Partly | File, stdout, discard | HTTP, MQTT, Tile38, `show-faults` (with F4) |
+| F7 Roads | Postponed | | |
+| F8 Run report | Partly | Sent, failed and dropped per sink on stderr | `--report`, the other figures, the progress line |
+| F9 Verify | Not started | | |
+
 ## Invariants and tech decisions
 
 These rules override any feature below. A change that breaks one is a bug.
@@ -41,8 +60,6 @@ Terms:
 - **Emit time:** the virtual time an event leaves the device. **Fix time** is the timestamp inside it. They differ under clock skew, reorder and store-and-forward.
 - **Device order:** by the group's place in the scenario file, then by number in the group. It is not alphabetical.
 - Copies made by the Duplicate fault come directly after the original.
-
-Today: rule 1 does not hold across worker counts. `-w 1` and `-w 3` give the same events in a different order, because batches are joined in worker order.
 
 | Area | Choice |
 | --- | --- |
@@ -88,7 +105,7 @@ The run writes true positions and the fault log to outputs separate from the tel
 
 ### F6. Outputs
 
-Sinks: JSON Lines file or stdout first, then HTTP, then MQTT. Details: [outputs.md](outputs.md).
+Sinks: JSON Lines file or stdout first, then HTTP, MQTT and Tile38. Details: [outputs.md](outputs.md).
 
 - A sink failure never changes generated content.
 
@@ -118,7 +135,7 @@ Measured with noise and all faults on, on one laptop:
 - 10,000 devices at 1 Hz keep up with events, truth and fault log all written to files.
 - Memory stays flat over a one-hour simulated run.
 
-Today, with random walk and no noise or faults, on this 8-thread machine: about 8 million events/s to `discard://` and 214,000 events/s to a file (6 million events, one run each).
+Today, with the random mover, a 100 ms tick, 1 Hz reports and no noise or faults, on this 8-thread machine: about 2.2 million events/s to `discard://` with 100,000 devices. The same fleet keeps up with real time when writing to a file (10 seconds, one run).
 
 ## Compared with moveet
 
@@ -146,5 +163,5 @@ Today, with random walk and no noise or faults, on this 8-thread machine: about 
 2. Scenario file with groups and reporting (F1).
 3. Ground truth (F5), then noise (F3), then faults and fault log (F4).
 4. Waypoint movement (F2).
-5. HTTP sink and run report (F6, F8), then `verify` (F9), then MQTT.
+5. HTTP sink and run report (F6, F8), then `verify` (F9), then MQTT and Tile38.
 6. Postponed: roads (F7).

@@ -1,0 +1,205 @@
+package scenario
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vugarli/gpuls/internal/sink"
+)
+
+const base = "bbox: \"49.75,40.35,49.90,40.45\"\nsink: stdout://\n" // two lines
+
+// load writes text to demo.yaml in an empty working directory and loads it.
+func load(t *testing.T, text string, flags map[string][]string) (*Scenario, error) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("demo.yaml", []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return Load("demo.yaml", flags)
+}
+
+func mustLoad(t *testing.T, text string, flags map[string][]string) *Scenario {
+	t.Helper()
+	s, err := load(t, text, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestDefaults(t *testing.T) {
+	s := mustLoad(t, base, nil)
+	want := []Group{{Name: "device", Count: 100, Mover: "random", SpeedMin: 8, SpeedMax: 36,
+		TurnEvery: 5 * time.Minute, ReportEvery: time.Second}}
+	if !reflect.DeepEqual(s.Groups, want) {
+		t.Errorf("got %+v", s.Groups)
+	}
+	c := s.Config
+	if c.TickDuration != 100*time.Millisecond || c.SimDuration != time.Minute || c.RampUp != 0 || c.SimSpeedup != 1 ||
+		c.StartTime.Format(time.RFC3339) != "2049-06-30T13:30:00Z" {
+		t.Errorf("got %+v", c)
+	}
+	if !reflect.DeepEqual(s.Sinks, []Sink{{Address: "stdout://", Queue: sink.DefaultQueue}}) {
+		t.Errorf("got %+v", s.Sinks)
+	}
+
+	if s := mustLoad(t, base+"tick: 5s", nil); s.Groups[0].ReportEvery != 5*time.Second {
+		t.Errorf("report-every is %v with a tick of 5s", s.Groups[0].ReportEvery)
+	}
+}
+
+func TestGroupsOverrideTopLevel(t *testing.T) {
+	s := mustLoad(t, base+`
+speed-max: 20
+report-every: 2s
+groups:
+  - {name: taxis, count: 9}
+  - {name: trucks, count: 1, speed-max: 14, report-every: 10s, turn-every: 1m}
+`, map[string][]string{"speed-max": {"30"}, "speed-min": {"5"}})
+	want := []Group{
+		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second},
+		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second},
+	}
+	if !reflect.DeepEqual(s.Groups, want) {
+		t.Errorf("got  %+v\nwant %+v", s.Groups, want)
+	}
+}
+
+func TestFlagsOverrideFile(t *testing.T) {
+	s := mustLoad(t, base+"seed: 1\nduration: nonsense", map[string][]string{
+		"seed": {"7"}, "duration": {"5m"}, "sink": {"discard://", "file://a.jsonl"},
+	})
+	if s.Config.Seed != 7 || s.Config.SimDuration != 5*time.Minute {
+		t.Errorf("got %+v", s.Config)
+	}
+	if len(s.Sinks) != 2 || s.Sinks[0].Address != "discard://" || s.Sinks[1].File != "a.jsonl" {
+		t.Errorf("--sink must replace the list, got %+v", s.Sinks)
+	}
+}
+
+func TestSinkSettings(t *testing.T) {
+	s := mustLoad(t, `
+bbox: "-10,0,0,10"   # 0 is a normal coordinate
+sink:
+  - stdout://
+  - {to: "discard://", queue: 5, when-slow: drop}
+`, nil)
+	want := []Sink{{Address: "stdout://", Queue: sink.DefaultQueue}, {Address: "discard://", Queue: 5, WhenSlow: sink.Drop}}
+	if !reflect.DeepEqual(s.Sinks, want) {
+		t.Errorf("got %+v", s.Sinks)
+	}
+}
+
+func TestProblems(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		flags      map[string][]string
+		want       string // all lines of the error
+	}{
+		{"three mistakes, in file order", base + "tick: 0\nspeedmax: 3\ngroups:\n  - {name: a, count: 1}\n  - name: b\n    count: 1\n    speed-max: -3\n", nil,
+			"demo.yaml:3: tick: 0 must be above 0\n" +
+				"demo.yaml:4: speedmax: unknown key\n" +
+				"demo.yaml:9: groups[1].speed-max: -3 must be above 0"},
+		{"missing keys", "seed: 1", nil,
+			"demo.yaml: bbox: is needed by the random mover\ndemo.yaml: sink: at least one is needed"},
+		{"empty file", "# nothing\n", nil,
+			"demo.yaml: bbox: is needed by the random mover\ndemo.yaml: sink: at least one is needed"},
+		{"not a mapping, with flags", "- 1", map[string][]string{"seed": {"1"}},
+			"demo.yaml:1: scenario: must be a list of keys and values"},
+		{"syntax", "a: [", nil, "demo.yaml:1: did not find expected node content"},
+		{"two documents", base + "---\nseed: 1", nil, "demo.yaml:3: only one YAML document is allowed"},
+		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
+		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
+		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
+		{"later features", base + "faults: random", nil, "demo.yaml:3: faults: is not implemented yet"},
+		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random"},
+		{"flag", base, map[string][]string{"tick": {"abc"}}, "--tick: abc must be a time like 100ms, 30s or 5m"},
+		{"start", base + "start: yesterday", nil, "demo.yaml:3: start: yesterday must be an RFC 3339 time, like 2030-01-01T06:00:00Z"},
+
+		{"report not a multiple of tick", base + "report-every: 250ms", nil,
+			"demo.yaml:3: report-every: 250ms must be a multiple of tick, which is 100ms"},
+		{"tick does not divide the default", base + "tick: 300ms", nil,
+			"demo.yaml:3: tick: 300ms must divide report-every, which is 1s by default"},
+		{"duration below tick", base + "duration: 50ms", nil,
+			"demo.yaml:3: duration: 50ms must be 0 or at least one tick, which is 100ms"},
+		{"tick above default duration", base + "tick: 5m", nil,
+			"demo.yaml:3: tick: 5m must not be longer than duration, which is 1m by default"},
+		{"ramp-up", base + "ramp-up: 1m", nil, "demo.yaml:3: ramp-up: 1m must be shorter than duration, which is 1m"},
+		{"speeds, reported once for all groups", base + "speed-max: 5\ngroups: [{name: a, count: 1}, {name: b, count: 1}]", nil,
+			"demo.yaml:3: speed-max: 5 must be at least speed-min, which is 8"},
+		{"speed-min alone", base + "speed-min: 50", nil,
+			"demo.yaml:3: speed-min: 50 must be at most speed-max, which is 36 by default"},
+
+		{"entities with groups", base + "groups: [{name: a, count: 1}]", map[string][]string{"entities": {"5"}},
+			"--entities: 5 is not allowed together with groups"},
+		{"group basics", base + "groups:\n  - {count: 1}\n  - {name: a}\n  - {name: a b, count: 1}\n  - {name: a, count: 1}\n  - x", nil,
+			"demo.yaml:4: groups[0]: needs a name\n" +
+				"demo.yaml:5: groups[1]: needs a count\n" +
+				"demo.yaml:6: groups[2].name: a b must only use letters, digits, - and _\n" +
+				"demo.yaml:7: groups[3].name: a is already the name of another group\n" +
+				"demo.yaml:8: groups[4]: must be a list of keys and values"},
+		{"no devices", base + "groups: [{name: a, count: 0}]", nil, "demo.yaml:3: groups: need at least one device in total"},
+		{"too many", base + "groups: [{name: a, count: 9000000}, {name: b, count: 9000000}]", nil,
+			"demo.yaml:3: groups[1].count: 9000000 makes more than 10000000 devices in total"},
+
+		{"bbox at a pole", "sink: stdout://\nbbox: \"0,0,10,90\"", nil,
+			"demo.yaml:2: bbox: 0,0,10,90 must have longitudes from -180 to 180, and latitudes between -90 and 90 without touching a pole"},
+		{"bbox swapped", "sink: stdout://\nbbox: \"40,49,39,50\"", nil,
+			"demo.yaml:2: bbox: 40,49,39,50 must have each minimum below its maximum, as minLon,minLat,maxLon,maxLat"},
+
+		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - http://x\n  - kafka://x\n  - {queue: 0}", nil,
+			"demo.yaml:4: sink[1]: file://./a.jsonl is already in use, two outputs can't share it\n" +
+				"demo.yaml:5: sink[2]: file://demo.yaml is already in use, two outputs can't share it\n" +
+				"demo.yaml:6: sink[3]: file://no/a is in a folder that does not exist\n" +
+				"demo.yaml:7: sink[4]: http://x is a kind of sink that is not implemented yet\n" +
+				"demo.yaml:8: sink[5]: kafka://x must be file://path, stdout:// or discard://\n" +
+				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
+				"demo.yaml:9: sink[6]: needs an address in to"},
+		{"drop without a pace", "bbox: \"1,1,2,2\"\nsink:\n  to: stdout://\n  when-slow: drop\nspeedup: max", nil,
+			"demo.yaml:4: sink.when-slow: drop cannot be used with speedup max, which has no target pace"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := load(t, c.text, c.flags)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if err.Error() != c.want {
+				t.Errorf("got:\n%v\nwant:\n%s", err, c.want)
+			}
+		})
+	}
+}
+
+func TestFlagsOnly(t *testing.T) {
+	if _, err := Load("", nil); err == nil ||
+		err.Error() != "--bbox: is needed by the random mover\n--sink: at least one is needed" {
+		t.Errorf("got %v", err)
+	}
+	if _, err := Load("", map[string][]string{"bbox": {"1,1,2,2"}, "sink": {"discard://"}}); err != nil {
+		t.Error(err)
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "none.yaml"), nil); err == nil {
+		t.Error("expected an error for a missing file")
+	}
+}
+
+func TestStarterIsValid(t *testing.T) {
+	mustLoad(t, Starter, nil)
+
+	// The commented-out lines must work too, once entities makes way for groups.
+	text := strings.ReplaceAll(Starter, "\nentities:", "\n# entities:")
+	for _, line := range []string{"  # - stdout", "  # - {to", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
+		if !strings.Contains(text, "\n"+line) {
+			t.Fatalf("the starter has no line %q", line)
+		}
+		text = strings.ReplaceAll(text, "\n"+line, "\n"+strings.Replace(line, "# ", "", 1))
+	}
+	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || len(s.Sinks) != 3 || s.Config.Seed != 4558 {
+		t.Errorf("got %+v", s)
+	}
+}

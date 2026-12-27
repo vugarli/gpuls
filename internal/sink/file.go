@@ -30,33 +30,24 @@ func (s *WriterSink) Send(_ context.Context, batches []*Batch) error {
 
 func (*WriterSink) Close() error { return nil }
 
-// FileSink appends JSON Lines to a file, which it opens on the first Send.
+// FileSink writes JSON Lines to a file.
 type FileSink struct {
-	path string
+	WriterSink
 	file *os.File
-	out  *WriterSink
 }
 
-func NewFileSink(path string) *FileSink { return &FileSink{path: path} }
-
-func (*FileSink) Encoder() record.Encoder { return record.JSON{} }
-
-func (s *FileSink) Send(ctx context.Context, batches []*Batch) error {
-	if s.file == nil {
-		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return err
-		}
-		s.file, s.out = f, NewWriterSink(f)
+// NewFileSink creates the file. If it exists, it is emptied with force, and
+// otherwise the error is an os.ErrExist.
+func NewFileSink(path string, force bool) (*FileSink, error) {
+	mode := os.O_EXCL
+	if force {
+		mode = os.O_TRUNC
 	}
-	return s.out.Send(ctx, batches)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|mode, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return &FileSink{WriterSink: *NewWriterSink(f), file: f}, nil
 }
 
-func (s *FileSink) Close() error {
-	if s.file == nil {
-		return nil
-	}
-	err := s.file.Close()
-	s.file = nil
-	return err
-}
+func (s *FileSink) Close() error { return s.file.Close() }

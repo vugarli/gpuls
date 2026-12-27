@@ -11,6 +11,8 @@ type Device struct {
 	Heading  float64 // degrees clockwise from north
 	Seq      uint64
 
-	nextTurn int64 // tick, for RandomMover
-	move     rand.PCG
+	start      int64 // tick the device appears at, for ramp-up
+	nextReport int64 // tick
+	nextTurn   int64 // tick, for RandomMover
+	move       rand.PCG
 }

@@ -23,7 +23,7 @@ One JSON object per event for every sink except [Tile38](#tile38), fields always
 
 With `show-faults: true`, for debugging, events hit by a fault get a last field with the fault keys, such as `"faults":["jump","skew"]`. A duplicate and its original both list `duplicate`. Other fields don't change. It is off by default, since a real backend would never see it.
 
-Today: fields are named as in Go (`ObjectID`, `TS`, `Lat`) and numbers have full precision.
+Today: `show-faults` does not exist yet.
 
 ## Sinks
 
@@ -33,10 +33,10 @@ The set stays small. Other systems can be fed by transforming the output downstr
 | --- | --- | --- |
 | File | `file://path` | Exists |
 | Discard | `discard://` | Exists |
-| Stdout | `stdout://` | 1st to build |
-| HTTP | `http://`, `https://` | 2nd |
-| MQTT | `mqtt://host:port/topic`, `mqtts://` | 3rd |
-| Tile38 | `tile38://host:port/key` | 4th |
+| Stdout | `stdout://` | Exists |
+| HTTP | `http://`, `https://` | 1st to build |
+| MQTT | `mqtt://host:port/topic`, `mqtts://` | 2nd |
+| Tile38 | `tile38://host:port/key` | 3rd |
 
 A sink in the scenario is an address, or a mapping with `to` and settings:
 
@@ -52,11 +52,11 @@ sink:
 - Several sinks can be used at once, and each gets every event.
 - Stdout carries only one kind of record. Everything else goes to stderr, so output can be piped.
 - `--sink` on the command line takes an address only, so its settings are the defaults.
-- `${NAME}` in a sink setting is read from the environment, so secrets stay out of scenario files. An unset name is an error. Values are never printed.
+- `${NAME}` in a sink setting is read from the environment, so secrets stay out of scenario files. An unset name is an error. Values are never printed. Today: not implemented, it comes with HTTP.
 
 ### File
 
-- If the file exists, the run stops before it starts, unless `--force` is given. This also applies to truth, the fault log and the report. Today a second run is appended.
+- If the file exists, the run stops before it starts, unless `--force` is given. This also applies to truth, the fault log and the report.
 - Missing folders are an error.
 
 ### HTTP
@@ -184,7 +184,7 @@ truth: file://out/truth.jsonl
 
 **Size:** 10,000 devices at 1 Hz give 36 million records an hour, roughly 5 GB. For large runs, leave truth off and get it later by running the same scenario and seed with `--clean`.
 
-Today: the config has a truth sink and a `Truth` record, but nothing fills them.
+Today: not implemented.
 
 ## Acceptance checks
 

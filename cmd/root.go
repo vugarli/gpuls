@@ -5,15 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/vugarli/gpuls/internal/scenario"
+	"github.com/vugarli/gpuls/internal/sim"
 )
+
+// runError is a problem that came up during a run, as opposed to bad input.
+type runError struct{ error }
 
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "gpulse",
-		Short:         "Simulate moving GPS entities and stream their positions",
+		Short:         "Simulate moving GPS devices and stream their positions",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -21,90 +26,139 @@ func newRoot() *cobra.Command {
 	return root
 }
 
+func addScenarioFlags(c *cobra.Command) {
+	f := c.Flags()
+	f.SortFlags = false
+	f.StringP("config", "c", "", "scenario `file` (flags override it)")
+	for _, k := range scenario.Flags {
+		if k.Name == "sink" {
+			f.StringArrayP(k.Name, k.Short, nil, k.Usage)
+		} else {
+			f.StringP(k.Name, k.Short, "", k.Usage)
+		}
+	}
+}
+
+func loadScenario(c *cobra.Command) (*scenario.Scenario, error) {
+	path, err := c.Flags().GetString("config")
+	if err != nil {
+		return nil, err
+	}
+	given := map[string][]string{}
+	for _, k := range scenario.Flags {
+		f := c.Flags().Lookup(k.Name)
+		if !f.Changed {
+			continue
+		}
+		if k.Name == "sink" {
+			if given[k.Name], err = c.Flags().GetStringArray(k.Name); err != nil {
+				return nil, err
+			}
+		} else {
+			given[k.Name] = []string{f.Value.String()}
+		}
+	}
+	return scenario.Load(path, given)
+}
+
 func newRun() *cobra.Command {
-	o := &options{}
+	var force bool
 	c := &cobra.Command{
 		Use:   "run",
 		Short: "Run a simulation",
-		Example: `  gpulse run --bbox 49.75,40.35,49.90,40.45 --sink file://test.log --duration 4m
-  gpulse run -c myconfig.yaml -n 3400 --speedup max`,
+		Example: `  gpulse run --bbox 49.75,40.35,49.90,40.45 --sink file://events.jsonl --duration 4m
+  gpulse run -c scenario.yaml --speedup max`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			engine, outputs, err := o.build(c)
+			s, err := loadScenario(c)
 			if err != nil {
 				return err
 			}
-			o.summary(c)
-
-			err = engine.Run(c.Context())
-			if errors.Is(err, context.Canceled) {
-				fmt.Fprintln(c.ErrOrStderr(), "interrupted")
-			}
-
-			var lost uint64
-			for i, s := range engine.Stats() {
-				fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", outputs[i].Name, s.Sent, s.Failed, s.Dropped)
-				if s.FirstErr != nil {
-					fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", s.FirstErr)
-				}
-				lost += s.Failed + s.Dropped
-			}
-
-			// Ctrl+C is a normal way to stop; a failed close is not.
-			if err != nil && err.Error() != context.Canceled.Error() {
+			if s.Config.Sinks, err = openSinks(s.Sinks, force); err != nil {
 				return err
 			}
-			if lost > 0 {
-				return fmt.Errorf("%d events were not delivered", lost)
+			engine, err := sim.NewEngine(s.Config)
+			if err != nil {
+				return errors.Join(err, closeSinks(s.Config.Sinks))
+			}
+			summary(c, s)
+			if err := run(c, s, engine); err != nil {
+				return runError{err}
 			}
 			return nil
 		},
 	}
-	o.addFlags(c)
+	addScenarioFlags(c)
+	c.Flags().BoolVarP(&force, "force", "f", false, "overwrite existing output files")
 	return c
+}
+
+func run(c *cobra.Command, s *scenario.Scenario, engine *sim.Engine) error {
+	err := engine.Run(c.Context())
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(c.ErrOrStderr(), "interrupted")
+	}
+
+	var lost uint64
+	for i, st := range engine.Stats() {
+		fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", s.Sinks[i].Address, st.Sent, st.Failed, st.Dropped)
+		if st.FirstErr != nil {
+			fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", st.FirstErr)
+		}
+		lost += st.Failed + st.Dropped
+	}
+
+	// Ctrl+C is a normal way to stop; a failed close is not.
+	if err != nil && err.Error() != context.Canceled.Error() {
+		return err
+	}
+	if lost > 0 {
+		return fmt.Errorf("%d events were not delivered", lost)
+	}
+	return nil
 }
 
 func newValidate() *cobra.Command {
-	o := &options{}
 	c := &cobra.Command{
 		Use:     "validate",
-		Short:   "Check settings without running",
-		Example: "  gpulse validate -c myconfig.yaml",
+		Short:   "Check a scenario without running it",
+		Example: "  gpulse validate -c scenario.yaml",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			if _, _, err := o.build(c); err != nil {
+			s, err := loadScenario(c)
+			if err != nil {
 				return err
 			}
-			o.summary(c)
-			fmt.Fprintln(c.OutOrStdout(), "Configuration is valid.")
+			summary(c, s)
+			fmt.Fprintln(c.OutOrStdout(), "The scenario is valid.")
 			return nil
 		},
 	}
-	o.addFlags(c)
+	addScenarioFlags(c)
 	return c
 }
 
-const starter = `# gpulse config. Keys match flag names; flags override this file.
-bbox: "49.75,40.35,49.90,40.45"   # minLon,minLat,maxLon,maxLat
-sink:	
-  - file://test.log
-entities: 100
-# seed: 4558
-mover: random
-speed-min: 8                      # m/s
-speed-max: 30
-# start: "2049-03-03T00:00:00Z"
-duration: 4m                      # 0 = run until Ctrl+C
-tick: 5s
-speedup: 1x
-# workers: 3
-`
+// summary prints what is needed to repeat the run, including a random seed.
+func summary(c *cobra.Command, s *scenario.Scenario) {
+	cfg := s.Config
+	speedup := "max"
+	if cfg.SimSpeedup > 0 {
+		speedup = fmt.Sprintf("%gx", cfg.SimSpeedup)
+	}
+	w := c.ErrOrStderr()
+	fmt.Fprintf(w, "gpulse  seed=%d  start=%s  duration=%s  tick=%s  ramp-up=%s  speedup=%s  workers=%d\n",
+		cfg.Seed, cfg.StartTime.Format(time.RFC3339), cfg.SimDuration, cfg.TickDuration, cfg.RampUp, speedup, cfg.Workers)
+	for _, g := range s.Groups {
+		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s\n",
+			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery)
+	}
+}
 
 func newInit() *cobra.Command {
 	var force bool
 	c := &cobra.Command{
 		Use:   "init [file]",
-		Short: "Write a starter config (default gpulse.yaml)",
+		Short: "Write a starter scenario (default gpulse.yaml)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			path := "gpulse.yaml"
@@ -122,7 +176,7 @@ func newInit() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, werr := f.WriteString(strings.TrimLeft(starter, "\n"))
+			_, werr := f.WriteString(scenario.Starter)
 			if err := errors.Join(werr, f.Close()); err != nil {
 				return err
 			}

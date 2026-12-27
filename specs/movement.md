@@ -6,15 +6,13 @@ Covers F2. A mover decides where a device truly is at each tick. Noise and fault
 
 | Mover | Behaviour | State |
 | --- | --- | --- |
-| `random` | Straight lines inside `bbox`, with a new random heading every `turn-every`, bouncing off the edges | Exists, needs a fix |
+| `random` | Straight lines inside `bbox`, with a new random heading every `turn-every`, bouncing off the edges | Exists |
 | `route` | Follows a list of waypoints | To build |
 | `still` | Stays at a seeded place in `bbox`, to test noise and idle assets | To build |
 | `roads` | Drives on a road map | Postponed, see [roads.md](roads.md) |
 
 - `random` needs no map or route, so it is the quickest way to generate load. It keeps a constant speed and turns on the spot. The limits on acceleration and turning apply only to `route`.
 - To park a device at an exact place, use a route with one point and `end: park`.
-
-Today: `random` picks one heading at the start and then turns only at the edges. The planned new heading every 5 minutes never happens, because `RandomMover.Step` multiplies two durations, which overflows, and its time comparison is reversed.
 
 ## Settings
 
@@ -67,8 +65,6 @@ This requires that:
 - a source gets the device's current position and its own seeded stream, and nothing that depends on other devices
 - all devices can share large read-only data, such as a map, without copying it
 - paths may have thousands of points, some only a metre apart, and driving them costs no more per tick than a short route
-
-Today: the mover is created before its device exists, so it receives no device. That has to change.
 
 ## Edge cases
 

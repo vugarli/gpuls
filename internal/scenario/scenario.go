@@ -1,0 +1,427 @@
+// Package scenario reads a scenario file and command-line flags, checks them,
+// and turns them into a sim.Config. All defaults are here. See specs/scenario.md.
+package scenario
+
+import (
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/vugarli/gpuls/internal/sim"
+	"github.com/vugarli/gpuls/internal/sink"
+	"gopkg.in/yaml.v3"
+)
+
+const maxDevices = 10_000_000
+
+// Flag is a top-level key that can also be given on the command line.
+type Flag struct {
+	Name, Short, Usage string
+}
+
+// Flags lists every such key, in help order. The word in backquotes is the
+// kind of value.
+var Flags = []Flag{
+	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat` (required)"},
+	{"sink", "", "`address`: file://path, stdout:// or discard:// (required, repeatable)"},
+	{"entities", "n", "`number` of devices (default 100)"},
+	{"seed", "", "random seed, any `integer` (random if not set)"},
+	{"mover", "", "movement `model`: random (default random)"},
+	{"speed-min", "", "minimum speed in `m/s` (default 8)"},
+	{"speed-max", "", "maximum speed in `m/s` (default 36)"},
+	{"turn-every", "", "`time` between turns of the random mover (default 5m)"},
+	{"report-every", "", "`time` between reports of a device, a multiple of tick (default 1s, or tick if longer)"},
+	{"ramp-up", "", "start devices evenly over this `time` (default 0)"},
+	{"start", "", "simulated start `time`, RFC 3339 (default 2049-06-30T13:30:00Z)"},
+	{"duration", "", "simulated `time` to run, 0 = until Ctrl+C (default 1m)"},
+	{"tick", "", "simulated `time` per step (default 100ms)"},
+	{"speedup", "", "`factor`: 1x is real time, 10x, or max (default 1x)"},
+	{"workers", "w", "`number` of parallel workers, never changes output (default one per CPU)"},
+}
+
+// Keys that the specs define but that nothing implements yet.
+var (
+	laterKeys = []string{"routes", "noise", "faults", "show-faults", "truth", "fault-log", "report",
+		"route", "accel-max", "brake-max", "turn-accel-max"}
+	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
+)
+
+// Scenario is a checked run. Config.Sinks is empty, because opening Sinks can
+// create files.
+type Scenario struct {
+	Config sim.Config
+	Groups []Group // the readable form of Config.Groups
+	Sinks  []Sink
+}
+
+// Group holds a group's settings after the top-level ones have been applied.
+type Group struct {
+	Name                   string
+	Count                  int
+	Mover                  string
+	SpeedMin, SpeedMax     float64
+	TurnEvery, ReportEvery time.Duration
+}
+
+type Sink struct {
+	Address  string
+	File     string // path, for file:// only
+	Queue    int
+	WhenSlow sink.WhenSlow
+}
+
+// Load reads the file at path, if any, and puts the given flags over its
+// top-level keys. The error lists every problem found.
+func Load(path string, flags map[string][]string) (*Scenario, error) {
+	l := &loader{file: path}
+
+	known := []string{"groups"}
+	for _, f := range Flags {
+		known = append(known, f.Name)
+	}
+	top := section{}
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		root, err := l.parse(data)
+		if err != nil {
+			return nil, err
+		}
+		if root != nil {
+			if top = l.section(value{node: root}, known, laterKeys); top == nil {
+				return nil, l.err()
+			}
+		}
+	}
+	for name, texts := range flags {
+		v := value{name: "--" + name, flag: true, node: &yaml.Node{Kind: yaml.ScalarNode, Value: texts[0]}}
+		if name == "sink" {
+			v.node = &yaml.Node{Kind: yaml.SequenceNode}
+			for _, t := range texts {
+				v.node.Content = append(v.node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: t})
+			}
+		}
+		top[name] = v
+	}
+
+	s := l.scenario(top)
+	if err := l.err(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (l *loader) scenario(top section) *Scenario {
+	s := &Scenario{}
+	cfg := &s.Config
+
+	cfg.Seed = read(l, top, "seed", rand.IntN(1_000_000), parseInt).val
+	cfg.StartTime = read(l, top, "start", time.Date(2049, time.June, 30, 13, 30, 0, 0, time.UTC), parseStart).val
+	cfg.Workers = read(l, top, "workers", runtime.NumCPU(), intFrom(1)).val
+	speedup := read(l, top, "speedup", 1, parseSpeedup)
+	cfg.SimSpeedup = speedup.val
+
+	tick := read(l, top, "tick", 100*time.Millisecond, positiveDuration)
+	duration := read(l, top, "duration", time.Minute, parseDuration)
+	rampUp := read(l, top, "ramp-up", 0, parseDuration)
+	cfg.TickDuration, cfg.SimDuration, cfg.RampUp = tick.val, duration.val, rampUp.val
+	if tick.ok && duration.ok && duration.val != 0 {
+		if duration.val < tick.val {
+			if duration.set {
+				l.bad(duration.value, "must be 0 or at least one tick, which is %v", short(tick.val))
+			} else {
+				l.bad(tick.value, "must not be longer than duration, which is %v by default", short(duration.val))
+			}
+		}
+		if rampUp.ok && rampUp.val >= duration.val && rampUp.val > 0 {
+			l.bad(rampUp.value, "must be shorter than duration, which is %v", short(duration.val))
+		}
+	}
+
+	s.Groups = l.groups(top, tick)
+	for _, g := range s.Groups {
+		cfg.Groups = append(cfg.Groups, sim.Group{
+			Name: g.Name, Count: g.Count,
+			Mover:    sim.WalkRandom(g.TurnEvery),
+			MinSpeed: g.SpeedMin, MaxSpeed: g.SpeedMax,
+			ReportEvery: g.ReportEvery,
+		})
+	}
+
+	// Every mover there is so far needs the area.
+	if _, given := top["bbox"]; !given {
+		l.missing("bbox", "is needed by the random mover")
+	}
+	cfg.World = read(l, top, "bbox", sim.World{}, parseBBox).val
+
+	s.Sinks = l.sinks(top, speedup.ok && speedup.val == 0)
+	return s
+}
+
+// movement holds the settings that a group can override.
+type movement struct {
+	mover                  setting[string]
+	speedMin, speedMax     setting[float64]
+	turnEvery, reportEvery setting[time.Duration]
+}
+
+var movementKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every"}
+
+// movement reads a section over base, which supplies the settings it lacks.
+func (l *loader) movement(from section, base movement) movement {
+	return movement{
+		mover:       readOver(l, from, "mover", base.mover, parseMover),
+		speedMin:    readOver(l, from, "speed-min", base.speedMin, parseSpeed),
+		speedMax:    readOver(l, from, "speed-max", base.speedMax, parseSpeed),
+		turnEvery:   readOver(l, from, "turn-every", base.turnEvery, positiveDuration),
+		reportEvery: readOver(l, from, "report-every", base.reportEvery, positiveDuration),
+	}
+}
+
+func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
+	base := l.movement(top, movement{
+		mover:       byDefault("random"),
+		speedMin:    byDefault(8.0),
+		speedMax:    byDefault(36.0),
+		turnEvery:   byDefault(5 * time.Minute),
+		reportEvery: byDefault(max(time.Second, tick.val)),
+	})
+	entities := read(l, top, "entities", 100, intFrom(1))
+
+	list, given := top["groups"]
+	if !given {
+		if entities.val > maxDevices {
+			l.bad(entities.value, "must be at most %d", maxDevices)
+		}
+		return []Group{l.group("device", entities.val, base, tick)}
+	}
+	if entities.set {
+		l.bad(entities.value, "is not allowed together with groups")
+	}
+
+	items := l.items(list)
+	groups := make([]Group, 0, len(items))
+	names := map[string]bool{}
+	total := 0
+	for _, item := range items {
+		sec := l.section(item, append([]string{"name", "count"}, movementKeys...), laterKeys)
+		if sec == nil {
+			continue
+		}
+		name := read(l, sec, "name", "", parseName)
+		if !name.set {
+			l.add(item, "needs a name")
+		} else if name.ok && names[name.val] {
+			l.bad(name.value, "is already the name of another group")
+		}
+		names[name.val] = true
+
+		count := read(l, sec, "count", 0, intFrom(0))
+		if !count.set {
+			l.add(item, "needs a count")
+		}
+		// Checked one by one, so that the sum cannot overflow.
+		if count.val > maxDevices-total {
+			l.bad(count.value, "makes more than %d devices in total", maxDevices)
+		} else {
+			total += count.val
+		}
+		groups = append(groups, l.group(name.val, count.val, l.movement(sec, base), tick))
+	}
+	if total == 0 && l.err() == nil {
+		l.add(list, "need at least one device in total")
+	}
+	return groups
+}
+
+// group checks the settings that depend on each other.
+func (l *loader) group(name string, count int, m movement, tick setting[time.Duration]) Group {
+	if lo, hi := m.speedMin, m.speedMax; lo.ok && hi.ok && hi.val < lo.val {
+		if hi.set {
+			l.bad(hi.value, "must be at least speed-min, which is %v", lo.val)
+		} else {
+			l.bad(lo.value, "must be at most speed-max, which is %v by default", hi.val)
+		}
+	}
+	if every := m.reportEvery; tick.ok && every.ok && every.val%tick.val != 0 {
+		if every.set {
+			l.bad(every.value, "must be a multiple of tick, which is %v", short(tick.val))
+		} else {
+			l.bad(tick.value, "must divide report-every, which is %v by default", short(every.val))
+		}
+	}
+	return Group{
+		Name: name, Count: count, Mover: m.mover.val,
+		SpeedMin: m.speedMin.val, SpeedMax: m.speedMax.val,
+		TurnEvery: m.turnEvery.val, ReportEvery: m.reportEvery.val,
+	}
+}
+
+func (l *loader) sinks(top section, unthrottled bool) []Sink {
+	list, given := top["sink"]
+	if !given {
+		l.missing("sink", "at least one is needed")
+		return nil
+	}
+
+	// Files that are taken. The scenario itself is one, so --force can't destroy it.
+	used := map[string]bool{}
+	if l.file != "" {
+		used[fileKey(l.file)] = true
+	}
+
+	var out []Sink
+	for _, item := range l.items(list) {
+		s := Sink{Queue: sink.DefaultQueue}
+		address := item
+		if item.resolved().Kind == yaml.MappingNode {
+			sec := l.section(item, []string{"to", "queue", "when-slow"}, laterSinkKeys)
+			s.Queue = read(l, sec, "queue", s.Queue, intFrom(1)).val
+			slow := read(l, sec, "when-slow", sink.Wait, parseWhenSlow)
+			s.WhenSlow = slow.val
+			if slow.val == sink.Drop && unthrottled {
+				l.bad(slow.value, "cannot be used with speedup max, which has no target pace")
+			}
+			if address, given = sec["to"]; !given {
+				l.add(item, "needs an address in to")
+				continue
+			}
+		}
+		text, ok := l.text(address)
+		if !ok {
+			continue
+		}
+		s.Address = text
+
+		scheme, rest, _ := strings.Cut(text, "://")
+		output := ""
+		switch {
+		case text == "discard://":
+		case text == "stdout://":
+			output = text
+		case scheme == "file" && rest != "":
+			s.File = rest
+			output = fileKey(rest)
+			if info, err := os.Stat(filepath.Dir(rest)); err != nil || !info.IsDir() {
+				l.bad(address, "is in a folder that does not exist")
+			}
+		case scheme == "http", scheme == "https", scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
+			l.bad(address, "is a kind of sink that is not implemented yet")
+		default:
+			l.bad(address, "must be file://path, stdout:// or discard://")
+		}
+		if output != "" {
+			if used[output] {
+				l.bad(address, "is already in use, two outputs can't share it")
+			}
+			used[output] = true
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// fileKey is equal for two spellings of the same path.
+func fileKey(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	return path
+}
+
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func parseName(s string) (string, string) {
+	if !namePattern.MatchString(s) {
+		return "", "must only use letters, digits, - and _"
+	}
+	return s, ""
+}
+
+func parseMover(s string) (string, string) {
+	switch s {
+	case "random":
+		return s, ""
+	case "route", "still", "roads":
+		return "", "is a mover that is not implemented yet"
+	}
+	return "", "must be random"
+}
+
+func parseSpeed(s string) (float64, string) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v != v {
+		return 0, "must be a number"
+	}
+	if v <= 0 {
+		return 0, "must be above 0"
+	}
+	if v > 1000 {
+		return 0, "must be at most 1000"
+	}
+	return v, ""
+}
+
+func parseSpeedup(s string) (float64, string) {
+	if s == "max" {
+		return 0, ""
+	}
+	num, found := strings.CutSuffix(s, "x")
+	v, err := strconv.ParseFloat(num, 64)
+	if !found || err != nil || !(v > 0 && v <= 1e6) {
+		return 1, "must be like 1x, 10x or max"
+	}
+	return v, ""
+}
+
+func parseStart(s string) (time.Time, string) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return t, "must be an RFC 3339 time, like 2030-01-01T06:00:00Z"
+	}
+	return t, ""
+}
+
+func parseWhenSlow(s string) (sink.WhenSlow, string) {
+	switch s {
+	case "wait":
+		return sink.Wait, ""
+	case "drop":
+		return sink.Drop, ""
+	}
+	return sink.Wait, "must be wait or drop"
+}
+
+func parseBBox(s string) (sim.World, string) {
+	var w sim.World
+	parts := strings.Split(s, ",")
+	if len(parts) != 4 {
+		return w, "must be minLon,minLat,maxLon,maxLat"
+	}
+	var v [4]float64
+	for i, p := range parts {
+		n, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil {
+			return w, "must be four numbers, minLon,minLat,maxLon,maxLat"
+		}
+		v[i] = n
+	}
+	// Written so that NaN fails too.
+	if !(v[0] < v[2] && v[1] < v[3]) {
+		return w, "must have each minimum below its maximum, as minLon,minLat,maxLon,maxLat"
+	}
+	if !(v[0] >= -180 && v[2] <= 180 && v[1] > -90 && v[3] < 90) {
+		return w, "must have longitudes from -180 to 180, and latitudes between -90 and 90 without touching a pole"
+	}
+	return sim.World{MinLong: v[0], MinLat: v[1], MaxLong: v[2], MaxLat: v[3]}, ""
+}

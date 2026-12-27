@@ -225,7 +225,7 @@ Changing from A to B later means changing the queue item and every sink. The sim
 ## Other choices
 
 - **Chunks:** up to 512 devices, all from one group. Small fleets get smaller chunks, so there is work for every worker.
-- **Device state:** stored by value in one slice per chunk, with time as a tick number. Today each device is a separate allocation holding several `time.Time` values.
+- **Device state:** stored by value in one slice per chunk, with time as a tick number.
 - **Random streams:** one 16-byte PCG per device and purpose, seeded from master seed, group name, device number and purpose.
 - **Faults:** each period rule draws its next start in advance, so an idle rule costs one comparison per tick.
 - **Routes:** braking limits are worked out once per route and group, then shared. A long route costs no more per tick than a short one.
@@ -262,6 +262,4 @@ The event queue is the only one that could beat the proposal on speed, and only 
 
 ## Progress
 
-**Step 1, done 2026-12-27:** chunks, ordered output, the JSON encoder, sink queues and stdout. Tests check that 1 and 8 workers give identical bytes, and that a stalled `drop` sink does not slow the run.
-
-Next is the scenario file, see [general.md](general.md#order-of-work).
+Tracked in [general.md](general.md#progress).

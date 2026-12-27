@@ -10,21 +10,20 @@ import (
 )
 
 const (
-	groupName = "device" // the only group until scenario files define them
-
 	maxChunk = 512 // keeps a chunk's devices within a typical CPU core's own cache
 	minChunk = 8
 )
 
-// chunk is a run of neighbouring devices, and the unit of work for a worker.
-// Nothing in it is shared with other chunks while a tick runs.
+// chunk is a run of neighbouring devices of one group, and the unit of work for
+// a worker. Nothing in it is shared with other chunks while a tick runs.
 type chunk struct {
-	first    uint32 // place of devices[0] in device order
-	devices  []Device
-	mover    Mover
-	encoders []record.Encoder
-	src      stream
-	rng      *rand.Rand // reads from src
+	first       uint32 // place of devices[0] in device order
+	devices     []Device
+	mover       Mover
+	reportEvery int64 // ticks
+	encoders    []record.Encoder
+	src         stream
+	rng         *rand.Rand // reads from src
 
 	ev  record.Event  // reused, as a local one would be allocated for every event
 	out []*sink.Batch // the last run's events, one batch per encoder
@@ -33,38 +32,58 @@ type chunk struct {
 // spawn creates the devices, already split into chunks in device order.
 func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	cfg := &e.config
-	seed := uint64(cfg.Seed)
-	mover := cfg.Mover(cfg.World, cfg.TickDuration)
 
-	devices := make([]Device, cfg.Entities)
-	for i := range devices {
-		start := newPCG(seed, groupName, i, "start")
-		rng := rand.New(&start)
-		lat, lon := cfg.World.RandomPoint(rng)
-		devices[i] = Device{
-			ID:    groupName + "-" + strconv.Itoa(i),
-			Lat:   lat,
-			Lon:   lon,
-			Speed: cfg.MinSpeed + rng.Float64()*(cfg.MaxSpeed-cfg.MinSpeed),
-			move:  newPCG(seed, groupName, i, "move"),
-		}
+	total := 0
+	for _, g := range cfg.Groups {
+		total += g.Count
 	}
-
 	// About four chunks per worker, so that one slow chunk doesn't leave the others idle.
-	size := min(maxChunk, max(minChunk, len(devices)/(cfg.Workers*4)))
+	size := min(maxChunk, max(minChunk, total/(cfg.Workers*4)))
+
 	var chunks []*chunk
-	for first := 0; first < len(devices); first += size {
-		c := &chunk{
-			first:    uint32(first),
-			devices:  devices[first:min(first+size, len(devices))],
-			mover:    mover,
-			encoders: encoders,
-			out:      make([]*sink.Batch, len(encoders)),
+	place := 0 // in device order, across groups
+	for _, g := range cfg.Groups {
+		mover := g.Mover(cfg.World, cfg.TickDuration)
+		devices := cfg.newDevices(g)
+		for first := 0; first < len(devices); first += size {
+			c := &chunk{
+				first:       uint32(place + first),
+				devices:     devices[first:min(first+size, len(devices))],
+				mover:       mover,
+				reportEvery: int64(g.ReportEvery / cfg.TickDuration),
+				encoders:    encoders,
+				out:         make([]*sink.Batch, len(encoders)),
+			}
+			c.rng = rand.New(&c.src)
+			chunks = append(chunks, c)
 		}
-		c.rng = rand.New(&c.src)
-		chunks = append(chunks, c)
+		place += len(devices)
 	}
 	return chunks
+}
+
+func (sc *Config) newDevices(g Group) []Device {
+	seed := uint64(sc.Seed)
+	every := int64(g.ReportEvery / sc.TickDuration)
+	rampTicks := float64(sc.RampUp / sc.TickDuration)
+
+	devices := make([]Device, g.Count)
+	for i := range devices {
+		start := newPCG(seed, g.Name, i, "start")
+		rng := rand.New(&start)
+		report := newPCG(seed, g.Name, i, "report")
+		offset := rand.New(&report).Int64N(every)
+
+		d := &devices[i]
+		d.ID = g.Name + "-" + strconv.Itoa(i)
+		d.Lat, d.Lon = sc.World.RandomPoint(rng)
+		d.Speed = g.MinSpeed + rng.Float64()*(g.MaxSpeed-g.MinSpeed)
+		d.move = newPCG(seed, g.Name, i, "move")
+		d.start = int64(float64(i) / float64(g.Count) * rampTicks)
+		// the first tick from start on that falls in the device's own slot
+		d.nextReport = d.start + ((offset-d.start)%every+every)%every
+	}
+	return devices
 }
 
 // run simulates the ticks from up to, not including, to. The tick loop passes
@@ -73,21 +92,28 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 	for i, old := range c.out {
 		// Sinks may still hold the old batch, so it can't be reused. Its size is a
 		// good guess for the new one.
-		size := 0
+		b := &sink.Batch{}
 		if old != nil {
-			size = len(old.Data) + len(old.Data)/16
+			b.Data = make([]byte, 0, len(old.Data)+len(old.Data)/8)
+			b.Lines = make([]sink.Line, 0, len(old.Lines)+len(old.Lines)/8)
 		}
-		c.out[i] = &sink.Batch{
-			Data:  make([]byte, 0, size),
-			Lines: make([]sink.Line, 0, len(c.devices)),
-		}
+		c.out[i] = b
 	}
 	for t := from; t < to; t++ {
 		now := start.Add(time.Duration(t) * tick).UnixMilli()
 		for i := range c.devices {
 			d := &c.devices[i]
+			if t < d.start {
+				continue
+			}
 			c.src.PCG = &d.move
 			c.mover.Step(d, c.rng, t)
+			// TODO advance noise
+
+			if t < d.nextReport {
+				continue
+			}
+			d.nextReport += c.reportEvery
 			d.Seq++
 
 			// TODO capture truth
