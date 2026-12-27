@@ -24,6 +24,7 @@ type event struct {
 	Lat, Lon float64
 	Speed    float64
 	Heading  float64
+	Mode     string // truth only
 }
 
 func testConfig(sinks ...sink.Sink) Config {
@@ -126,6 +127,44 @@ func TestReportsAreSpreadOverSlots(t *testing.T) {
 	for id, own := range lo.GroupBy(events, func(e event) string { return e.ID }) {
 		if len(own) != 3 || own[1].TS.Sub(own[0].TS) != time.Second || own[2].TS.Sub(own[1].TS) != time.Second {
 			t.Fatalf("%s does not report once a second: %+v", id, own)
+		}
+	}
+}
+
+func TestTruth(t *testing.T) {
+	cfg := testConfig()
+	cfg.Groups = append(cfg.Groups, testGroup("parked", 5))
+	cfg.Groups[1].MinSpeed, cfg.Groups[1].MaxSpeed = 0, 0
+	cfg.Groups[1].ReportEvery = 4 * time.Second
+	without := output(t, cfg)
+
+	events, truth := &sink.MemSink{}, &sink.MemSink{}
+	cfg.Sinks = []Output{{Sink: events}}
+	cfg.Truth = &Output{Sink: truth}
+	e, err := run(t, context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(events.Bytes(), without) {
+		t.Error("turning truth on changed the events")
+	}
+
+	sent, real := parse(t, events.Bytes()), parse(t, truth.Bytes())
+	if want := 100*20 + 5*5; len(real) != want || e.Stats()[1].Sent != uint64(want) {
+		t.Fatalf("got %d truth records, stats %+v", len(real), e.Stats())
+	}
+	// Without noise and faults, every record matches its event.
+	for i, r := range real {
+		want := "moving"
+		if strings.HasPrefix(r.ID, "parked-") {
+			want = "stopped"
+		}
+		if r.Mode != want {
+			t.Fatalf("%s has mode %q", r.ID, r.Mode)
+		}
+		r.Mode = ""
+		if r != sent[i] {
+			t.Fatalf("truth %+v does not match event %+v", r, sent[i])
 		}
 	}
 }
@@ -375,7 +414,11 @@ func TestConfigValidation(t *testing.T) {
 	negative.SimSpeedup = -1
 	interval := testConfig(sink.DiscardSink{})
 	interval.Groups[0].ReportEvery = 1500 * time.Millisecond
+	truth := testConfig(sink.DiscardSink{})
+	truth.SimSpeedup = 1
+	truth.Truth = &Output{Sink: sink.DiscardSink{}, WhenSlow: sink.Drop}
 	for name, cfg := range map[string]Config{
+		"truth that drops": truth,
 		"report interval between ticks": interval,
 		"no sinks": testConfig(), "drop while unthrottled": drop, "negative speedup": negative,
 	} {

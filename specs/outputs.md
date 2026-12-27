@@ -184,8 +184,6 @@ truth: file://out/truth.jsonl
 
 **Size:** 10,000 devices at 1 Hz give 36 million records an hour, roughly 5 GB. For large runs, leave truth off and get it later by running the same scenario and seed with `--clean`.
 
-Today: not implemented.
-
 ## Acceptance checks
 
 - A sink failure never changes generated content.

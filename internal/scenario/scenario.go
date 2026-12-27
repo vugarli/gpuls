@@ -29,6 +29,7 @@ type Flag struct {
 var Flags = []Flag{
 	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat` (required)"},
 	{"sink", "", "`address`: file://path, stdout:// or discard:// (required, repeatable)"},
+	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
 	{"entities", "n", "`number` of devices (default 100)"},
 	{"seed", "", "random seed, any `integer` (random if not set)"},
 	{"mover", "", "movement `model`: random (default random)"},
@@ -46,17 +47,18 @@ var Flags = []Flag{
 
 // Keys that the specs define but that nothing implements yet.
 var (
-	laterKeys = []string{"routes", "noise", "faults", "show-faults", "truth", "fault-log", "report",
+	laterKeys = []string{"routes", "noise", "faults", "show-faults", "fault-log", "report",
 		"route", "accel-max", "brake-max", "turn-accel-max"}
 	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
 )
 
-// Scenario is a checked run. Config.Sinks is empty, because opening Sinks can
-// create files.
+// Scenario is a checked run. Config.Sinks and Config.Truth are empty, because
+// opening sinks can create files.
 type Scenario struct {
 	Config sim.Config
 	Groups []Group // the readable form of Config.Groups
 	Sinks  []Sink
+	Truth  *Sink // nil means off
 }
 
 // Group holds a group's settings after the top-level ones have been applied.
@@ -161,7 +163,7 @@ func (l *loader) scenario(top section) *Scenario {
 	}
 	cfg.World = read(l, top, "bbox", sim.World{}, parseBBox).val
 
-	s.Sinks = l.sinks(top, speedup.ok && speedup.val == 0)
+	l.outputs(s, top, speedup.ok && speedup.val == 0)
 	return s
 }
 
@@ -264,68 +266,82 @@ func (l *loader) group(name string, count int, m movement, tick setting[time.Dur
 	}
 }
 
-func (l *loader) sinks(top section, unthrottled bool) []Sink {
-	list, given := top["sink"]
-	if !given {
-		l.missing("sink", "at least one is needed")
-		return nil
-	}
-
-	// Files that are taken. The scenario itself is one, so --force can't destroy it.
+func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
+	// Files that are taken, and stdout. The scenario itself is one, so --force
+	// can't destroy it.
 	used := map[string]bool{}
 	if l.file != "" {
 		used[fileKey(l.file)] = true
 	}
 
-	var out []Sink
-	for _, item := range l.items(list) {
-		s := Sink{Queue: sink.DefaultQueue}
-		address := item
-		if item.resolved().Kind == yaml.MappingNode {
-			sec := l.section(item, []string{"to", "queue", "when-slow"}, laterSinkKeys)
-			s.Queue = read(l, sec, "queue", s.Queue, intFrom(1)).val
-			slow := read(l, sec, "when-slow", sink.Wait, parseWhenSlow)
-			s.WhenSlow = slow.val
+	if list, given := top["sink"]; given {
+		for _, item := range l.items(list) {
+			out, slow := l.sink(item, used)
 			if slow.val == sink.Drop && unthrottled {
 				l.bad(slow.value, "cannot be used with speedup max, which has no target pace")
 			}
-			if address, given = sec["to"]; !given {
-				l.add(item, "needs an address in to")
-				continue
-			}
+			s.Sinks = append(s.Sinks, out)
 		}
-		text, ok := l.text(address)
-		if !ok {
-			continue
-		}
-		s.Address = text
-
-		scheme, rest, _ := strings.Cut(text, "://")
-		output := ""
-		switch {
-		case text == "discard://":
-		case text == "stdout://":
-			output = text
-		case scheme == "file" && rest != "":
-			s.File = rest
-			output = fileKey(rest)
-			if info, err := os.Stat(filepath.Dir(rest)); err != nil || !info.IsDir() {
-				l.bad(address, "is in a folder that does not exist")
-			}
-		case scheme == "http", scheme == "https", scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
-			l.bad(address, "is a kind of sink that is not implemented yet")
-		default:
-			l.bad(address, "must be file://path, stdout:// or discard://")
-		}
-		if output != "" {
-			if used[output] {
-				l.bad(address, "is already in use, two outputs can't share it")
-			}
-			used[output] = true
-		}
-		out = append(out, s)
+	} else {
+		l.missing("sink", "at least one is needed")
 	}
-	return out
+
+	if v, given := top["truth"]; given {
+		out, slow := l.sink(v, used)
+		if slow.val == sink.Drop {
+			l.bad(slow.value, "cannot be used here, because an incomplete reference is misleading")
+		}
+		s.Truth = &out
+	}
+}
+
+// sink reads one sink, which is an address or a mapping. The when-slow setting
+// is returned too, as its limits depend on what the sink is for.
+func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlow]) {
+	s := Sink{Queue: sink.DefaultQueue}
+	var slow setting[sink.WhenSlow]
+	address := v
+	if v.resolved().Kind == yaml.MappingNode {
+		sec := l.section(v, []string{"to", "queue", "when-slow"}, laterSinkKeys)
+		s.Queue = read(l, sec, "queue", s.Queue, intFrom(1)).val
+		slow = read(l, sec, "when-slow", sink.Wait, parseWhenSlow)
+		s.WhenSlow = slow.val
+		var given bool
+		if address, given = sec["to"]; !given {
+			l.add(v, "needs an address in to")
+			return s, slow
+		}
+	}
+	text, ok := l.text(address)
+	if !ok {
+		return s, slow
+	}
+	s.Address = text
+
+	scheme, rest, _ := strings.Cut(text, "://")
+	output := ""
+	switch {
+	case text == "discard://":
+	case text == "stdout://":
+		output = text
+	case scheme == "file" && rest != "":
+		s.File = rest
+		output = fileKey(rest)
+		if info, err := os.Stat(filepath.Dir(rest)); err != nil || !info.IsDir() {
+			l.bad(address, "is in a folder that does not exist")
+		}
+	case scheme == "http", scheme == "https", scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
+		l.bad(address, "is a kind of sink that is not implemented yet")
+	default:
+		l.bad(address, "must be file://path, stdout:// or discard://")
+	}
+	if output != "" {
+		if used[output] {
+			l.bad(address, "is already in use, two outputs can't share it")
+		}
+		used[output] = true
+	}
+	return s, slow
 }
 
 // fileKey is equal for two spellings of the same path.

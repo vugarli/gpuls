@@ -74,15 +74,26 @@ func newRun() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if s.Config.Sinks, err = openSinks(s.Sinks, force); err != nil {
+			specs := s.Sinks
+			if s.Truth != nil {
+				specs = append(specs, *s.Truth)
+			}
+			outputs, err := openSinks(specs, force)
+			if err != nil {
 				return err
+			}
+			s.Config.Sinks = outputs[:len(s.Sinks)]
+			if s.Truth != nil {
+				truth := &outputs[len(s.Sinks)]
+				truth.Name = "truth " + truth.Name
+				s.Config.Truth = truth
 			}
 			engine, err := sim.NewEngine(s.Config)
 			if err != nil {
-				return errors.Join(err, closeSinks(s.Config.Sinks))
+				return errors.Join(err, closeSinks(outputs))
 			}
 			summary(c, s)
-			if err := run(c, s, engine); err != nil {
+			if err := run(c, outputs, engine); err != nil {
 				return runError{err}
 			}
 			return nil
@@ -93,7 +104,7 @@ func newRun() *cobra.Command {
 	return c
 }
 
-func run(c *cobra.Command, s *scenario.Scenario, engine *sim.Engine) error {
+func run(c *cobra.Command, outputs []sim.Output, engine *sim.Engine) error {
 	err := engine.Run(c.Context())
 	if errors.Is(err, context.Canceled) {
 		fmt.Fprintln(c.ErrOrStderr(), "interrupted")
@@ -101,7 +112,7 @@ func run(c *cobra.Command, s *scenario.Scenario, engine *sim.Engine) error {
 
 	var lost uint64
 	for i, st := range engine.Stats() {
-		fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", s.Sinks[i].Address, st.Sent, st.Failed, st.Dropped)
+		fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", outputs[i].Name, st.Sent, st.Failed, st.Dropped)
 		if st.FirstErr != nil {
 			fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", st.FirstErr)
 		}
@@ -113,7 +124,7 @@ func run(c *cobra.Command, s *scenario.Scenario, engine *sim.Engine) error {
 		return err
 	}
 	if lost > 0 {
-		return fmt.Errorf("%d events were not delivered", lost)
+		return fmt.Errorf("%d records were not delivered", lost)
 	}
 	return nil
 }

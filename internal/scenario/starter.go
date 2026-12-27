@@ -9,6 +9,8 @@ sink:                             # one or more
   # - stdout://
   # - {to: "discard://", queue: 100000, when-slow: drop}   # wait (default) or drop
 
+# truth: file://truth.jsonl      # true positions, to compare events with
+
 # seed: 4558                      # same seed, same events; random if not set
 # start: "2030-01-01T06:00:00Z"
 duration: 4m                      # 0 = until Ctrl+C

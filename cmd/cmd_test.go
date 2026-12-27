@@ -48,6 +48,8 @@ func TestExitCodesAndFiles(t *testing.T) {
 	if _, err := os.Stat("b.jsonl"); err == nil {
 		t.Error("b.jsonl was created")
 	}
+	expect(quick+"--sink file://b.jsonl --truth file://a.jsonl", 2, "a.jsonl already exists")
+	expect(quick+"--sink discard:// --truth file://t.jsonl", 0, "truth file://t.jsonl  sent=200")
 	expect(quick+"--sink file://a.jsonl --force", 0, "sent=200")
 	if again, err := os.ReadFile("a.jsonl"); err != nil || !bytes.Equal(again, first) {
 		t.Errorf("a repeated run with --force gave another file (%v)", err)

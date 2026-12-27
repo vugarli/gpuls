@@ -11,6 +11,12 @@ type Event struct {
 	Heading  float64 // degrees clockwise from north, 0 to 360
 }
 
+// Truth is where a device really was at a report, before noise and faults.
+type Truth struct {
+	Event   // TimeMs is the true virtual time
+	Stopped bool
+}
+
 // Encoder writes events in one format. Workers share it, so it must not keep
 // state. It must also be comparable: sinks with equal encoders share one encoding.
 type Encoder interface {

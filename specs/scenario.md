@@ -76,7 +76,7 @@ All coordinates are `lon,lat`. `bbox` is `minLon,minLat,maxLon,maxLat`.
 Movement keys (`mover`, `speed-min` and so on) are listed in [movement.md](movement.md).
 
 - This extends today's flat config. Flat keys keep working and still match flag names. `groups`, `routes`, `noise`, `faults` and the settings of a sink exist only in the file. `--clean` and `--force` exist only as flags.
-- Today: `routes`, `noise`, `faults`, `show-faults`, `truth`, `fault-log`, `report` and the route settings are rejected as not implemented yet. `--clean` comes with noise.
+- Today: `routes`, `noise`, `faults`, `show-faults`, `fault-log`, `report` and the route settings are rejected as not implemented yet. `--clean` comes with noise.
 
 ## Device groups
 

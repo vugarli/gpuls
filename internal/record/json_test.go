@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +18,22 @@ func TestJSONEvent(t *testing.T) {
 	want := `{"id":"taxis-17","seq":42,"ts":"2030-01-01T06:00:41.300Z","lat":40.3701234,"lon":49.8372345,"speed":13.42,"heading":271.5}` + "\n"
 	if got := string(JSON{}.AppendEvent(nil, &e)); got != want {
 		t.Errorf("got  %swant %s", got, want)
+	}
+}
+
+func TestJSONTruth(t *testing.T) {
+	tr := Truth{Event: Event{
+		ID: "taxis-17", Seq: 42, TimeMs: time.Date(2030, 1, 1, 6, 0, 41, 3e8, time.UTC).UnixMilli(),
+		Lat: 40.3701198, Lon: 49.8372301, Speed: 13.38, Heading: 271.2,
+	}}
+	// the example in specs/outputs.md
+	want := `{"id":"taxis-17","seq":42,"ts":"2030-01-01T06:00:41.300Z","lat":40.3701198,"lon":49.8372301,"speed":13.38,"heading":271.2,"mode":"moving"}` + "\n"
+	if got := string(JSON{}.AppendTruth(nil, &tr)); got != want {
+		t.Errorf("got  %swant %s", got, want)
+	}
+	tr.Stopped = true
+	if got := string(JSON{}.AppendTruth(nil, &tr)); got != strings.Replace(want, "moving", "stopped", 1) {
+		t.Errorf("stopped: got %s", got)
 	}
 }
 

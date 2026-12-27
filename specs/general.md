@@ -28,7 +28,7 @@ Design headroom: 10x that without redesigning the core.
 
 Where the implementation stands. Update this table in the same commit as the code. A feature is **done** only when its acceptance checks pass as automated tests.
 
-**Next up:** ground truth (F5).
+**Next up:** sensor noise (F3).
 
 | Feature | State | Works | Missing |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ Where the implementation stands. Update this table in the same commit as the cod
 | F2 Movement | Partly | `random` | `route`, `still` |
 | F3 Noise | Not started | | |
 | F4 Faults, fault log | Not started | | |
-| F5 Ground truth | Not started | | |
+| F5 Ground truth | Partly | `truth` output, one record per report | The checks that need noise, faults and `--clean`, with F3 and F4 |
 | F6 Outputs | Partly | File, stdout, discard | HTTP, MQTT, Tile38, `show-faults` (with F4) |
 | F7 Roads | Postponed | | |
 | F8 Run report | Partly | Sent, failed and dropped per sink on stderr | `--report`, the other figures, the progress line |

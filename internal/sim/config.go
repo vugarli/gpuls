@@ -24,6 +24,7 @@ type Config struct {
 	Workers      int           // 0 means one per CPU
 
 	Sinks []Output
+	Truth *Output // true positions, always as JSON; nil means off
 
 	// How long queued events may still be delivered after a cancel.
 	DrainTimeout time.Duration
@@ -78,6 +79,7 @@ func (sc Config) validate() error {
 		check(o.WhenSlow != sink.Drop || sc.SimSpeedup > 0,
 			"%s: can't drop events in an unthrottled run, it has no target pace", o.Name)
 	}
+	check(sc.Truth == nil || sc.Truth.WhenSlow == sink.Wait, "truth can't drop records, an incomplete reference is misleading")
 	return errors.Join(errs...)
 }
 
@@ -99,5 +101,10 @@ func (sc *Config) applyDefaults() {
 		if sc.Sinks[i].Queue == 0 {
 			sc.Sinks[i].Queue = sink.DefaultQueue
 		}
+	}
+	if sc.Truth != nil && sc.Truth.Queue == 0 {
+		truth := *sc.Truth
+		truth.Queue = sink.DefaultQueue
+		sc.Truth = &truth
 	}
 }

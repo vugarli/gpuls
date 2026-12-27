@@ -95,6 +95,18 @@ sink:
 	}
 }
 
+func TestTruthSetting(t *testing.T) {
+	if s := mustLoad(t, base, nil); s.Truth != nil {
+		t.Errorf("truth must be off by default, got %+v", s.Truth)
+	}
+	if s := mustLoad(t, base+"truth: {to: \"file://t.jsonl\", queue: 7}", nil); *s.Truth != (Sink{Address: "file://t.jsonl", File: "t.jsonl", Queue: 7}) {
+		t.Errorf("got %+v", s.Truth)
+	}
+	if s := mustLoad(t, base+"truth: discard://", map[string][]string{"truth": {"file://t.jsonl"}}); s.Truth.File != "t.jsonl" {
+		t.Errorf("got %+v", s.Truth)
+	}
+}
+
 func TestProblems(t *testing.T) {
 	for _, c := range []struct {
 		name, text string
@@ -160,6 +172,11 @@ func TestProblems(t *testing.T) {
 				"demo.yaml:8: sink[5]: kafka://x must be file://path, stdout:// or discard://\n" +
 				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
 				"demo.yaml:9: sink[6]: needs an address in to"},
+		{"truth shares stdout", base + "truth: stdout://", nil,
+			"demo.yaml:3: truth: stdout:// is already in use, two outputs can't share it"},
+		{"truth that drops", base + "truth: {to: \"discard://\", when-slow: drop}", nil,
+			"demo.yaml:3: truth.when-slow: drop cannot be used here, because an incomplete reference is misleading"},
+		{"several truth sinks", base + "truth: [discard://]", nil, "demo.yaml:3: truth: must be a single value"},
 		{"drop without a pace", "bbox: \"1,1,2,2\"\nsink:\n  to: stdout://\n  when-slow: drop\nspeedup: max", nil,
 			"demo.yaml:4: sink.when-slow: drop cannot be used with speedup max, which has no target pace"},
 	} {
@@ -193,7 +210,7 @@ func TestStarterIsValid(t *testing.T) {
 
 	// The commented-out lines must work too, once entities makes way for groups.
 	text := strings.ReplaceAll(Starter, "\nentities:", "\n# entities:")
-	for _, line := range []string{"  # - stdout", "  # - {to", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
+	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
 		if !strings.Contains(text, "\n"+line) {
 			t.Fatalf("the starter has no line %q", line)
 		}

@@ -11,6 +11,19 @@ type JSON struct{}
 
 // AppendEvent does not escape the ID: device names only use letters, digits, - and _.
 func (JSON) AppendEvent(dst []byte, e *Event) []byte {
+	return append(appendFix(dst, e), "}\n"...)
+}
+
+func (JSON) AppendTruth(dst []byte, t *Truth) []byte {
+	dst = appendFix(dst, &t.Event)
+	if t.Stopped {
+		return append(dst, `,"mode":"stopped"}`+"\n"...)
+	}
+	return append(dst, `,"mode":"moving"}`+"\n"...)
+}
+
+// appendFix writes the fields that events and truth share, without the closing brace.
+func appendFix(dst []byte, e *Event) []byte {
 	dst = append(dst, `{"id":"`...)
 	dst = append(dst, e.ID...)
 	dst = append(dst, `","seq":`...)
@@ -24,8 +37,7 @@ func (JSON) AppendEvent(dst []byte, e *Event) []byte {
 	dst = append(dst, `,"speed":`...)
 	dst = appendFixed(dst, e.Speed, 2)
 	dst = append(dst, `,"heading":`...)
-	dst = appendHeading(dst, e.Heading)
-	return append(dst, "}\n"...)
+	return appendHeading(dst, e.Heading)
 }
 
 // 359.96 rounds to 360.0, which is written as 0.0.

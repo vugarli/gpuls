@@ -26,12 +26,16 @@ type chunk struct {
 	rng         *rand.Rand // reads from src
 
 	ev  record.Event  // reused, as a local one would be allocated for every event
-	out []*sink.Batch // the last run's events, one batch per encoder
+	out []*sink.Batch // the last run's events, one batch per encoder, then truth if it is on
 }
 
 // spawn creates the devices, already split into chunks in device order.
 func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	cfg := &e.config
+	outputs := len(encoders)
+	if cfg.Truth != nil {
+		outputs++
+	}
 
 	total := 0
 	for _, g := range cfg.Groups {
@@ -52,7 +56,7 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 				mover:       mover,
 				reportEvery: int64(g.ReportEvery / cfg.TickDuration),
 				encoders:    encoders,
-				out:         make([]*sink.Batch, len(encoders)),
+				out:         make([]*sink.Batch, outputs),
 			}
 			c.rng = rand.New(&c.src)
 			chunks = append(chunks, c)
@@ -116,18 +120,24 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 			d.nextReport += c.reportEvery
 			d.Seq++
 
-			// TODO capture truth
-			// TODO apply noise
-			// TODO apply fault
-
 			c.ev = record.Event{
 				ID: d.ID, Seq: d.Seq, TimeMs: now,
 				Lat: d.Lat, Lon: d.Lon, Speed: d.Speed, Heading: d.Heading,
 			}
+			device := c.first + uint32(i)
+			if len(c.out) > len(c.encoders) {
+				b := c.out[len(c.encoders)]
+				b.Data = record.JSON{}.AppendTruth(b.Data, &record.Truth{Event: c.ev, Stopped: d.Speed == 0})
+				b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
+			}
+
+			// TODO apply noise
+			// TODO apply fault
+
 			for j, enc := range c.encoders {
 				b := c.out[j]
 				b.Data = enc.AppendEvent(b.Data, &c.ev)
-				b.Lines = append(b.Lines, sink.Line{Device: c.first + uint32(i), End: uint32(len(b.Data))})
+				b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
 			}
 		}
 	}

@@ -27,7 +27,7 @@ func NewEngine(cnfg Config) (*Engine, error) {
 }
 
 // Stats returns the delivery counts of each sink, in the order of
-// Config.Sinks. Call it after Run.
+// Config.Sinks, then of Config.Truth if it is set. Call it after Run.
 func (e *Engine) Stats() []sink.Stats { return e.stats }
 
 // Run simulates until SimDuration is over or ctx is cancelled, then delivers
@@ -43,10 +43,18 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 	})()
 
+	outputs := slices.Clone(e.config.Sinks)
+	if e.config.Truth != nil {
+		outputs = append(outputs, *e.config.Truth)
+	}
+	queues := make([]*sink.Queue, len(outputs))
+	for i, o := range outputs {
+		queues[i] = sink.NewQueue(delivery, o.Sink, o.Queue, o.WhenSlow)
+	}
+
 	// Sinks that need the same format share its encoder and batches.
 	var encoders []record.Encoder
-	format := make([]int, len(e.config.Sinks)) // index into encoders, by sink
-	queues := make([]*sink.Queue, len(e.config.Sinks))
+	format := make([]int, len(outputs)) // index into chunk.out, by output
 	for i, o := range e.config.Sinks {
 		enc := o.Sink.Encoder()
 		format[i] = slices.Index(encoders, enc)
@@ -54,7 +62,9 @@ func (e *Engine) Run(ctx context.Context) error {
 			format[i] = len(encoders)
 			encoders = append(encoders, enc)
 		}
-		queues[i] = sink.NewQueue(delivery, o.Sink, o.Queue, o.WhenSlow)
+	}
+	if e.config.Truth != nil {
+		format[len(outputs)-1] = len(encoders)
 	}
 
 	err := e.generate(ctx, e.spawn(encoders), func(chunks []*chunk) {
@@ -71,7 +81,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.stats = make([]sink.Stats, len(queues))
 	for i, q := range queues {
 		if err := q.Close(delivery); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", e.config.Sinks[i].Name, err))
+			errs = append(errs, fmt.Errorf("%s: %w", outputs[i].Name, err))
 		}
 		e.stats[i] = q.Stats()
 	}

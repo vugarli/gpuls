@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults; noise, faults and truth capture are still TODOs in `chunk.run`. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
+Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults; noise and faults are still TODOs in `chunk.run`. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
 
 ## Commands
 
@@ -26,6 +26,7 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 
 ## Execution Workflow
 - Read `/specs/general.md` and keep track of features and their state there.
+- Don't push to remote repo
 
 
 
@@ -47,7 +48,7 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 - Problems are collected with `loader.bad`/`add`, which name the line or flag, and are reported all at once.
 - `SimSpeedup` is 0 for unthrottled (`max` in the CLI), and `SimDuration` is 0 for run until cancelled.
 - Exit code 1 is only for `runError`, a problem during a run. Everything else exits 2.
-- A new mover is wired in `scenario.go`. A new sink needs its address accepted in `scenario.go` and has to be opened in `cmd/sinks.go`.
+- A new mover is wired in `scenario.go`. A new sink needs its address accepted in `loader.sink` (`scenario.go`) and has to be opened in `cmd/sinks.go`.
 
 
 ## Detailed spec of each architecture component is present in /specs/[component_name].md. Use those when working on related feature.
