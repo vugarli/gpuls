@@ -1,6 +1,6 @@
 # Architecture
 
-**Confirmed 2026-12-27.** How the engine is built, not what it does. Behaviour is in the other specs, and they win if this file disagrees.
+**Confirmed 2026-12-27.** How the engine is built, not what it does. Behaviour is in the other specs, and they win if this file disagrees. Rejected options, benchmarks and the reasons for each choice are in [alternatives.md](alternatives.md); read it only to reconsider a decision.
 
 | Decision | Choice |
 | --- | --- |
@@ -29,48 +29,16 @@ Only one worker touches a chunk at a time, so device state needs no locks.
 
 ## Decision 1: how workers advance time
 
-All options give the same bytes. They differ in when workers wait for each other.
-
-**A. One tick at a time (chosen).** All workers join after every tick.
+**One tick at a time.** All workers join after every tick. The chunk function takes a tick range, `run(from, to)`, and always gets one tick.
 
 - **Gain:** the simplest loop. At every join all devices are at the same virtual time, so Ctrl+C, `duration`, the fault log and the report all stop at one exact tick.
 - **Gain:** a tick is made just before it is sent, so nothing waits in memory except in the sink queues.
 - **Cost:** workers start and stop on every tick. For a small fleet that takes longer than the simulation itself.
 - **Cost:** every tick waits for its slowest chunk. Harmless now, but a long route search (F7) would delay the whole fleet's tick.
 
-**B. Many ticks per round,** such as 50, then a join.
-
-- **Gain:** far fewer joins, so small fleets run faster at `speedup: max`.
-- **Gain:** in real time, output is ready ahead of its send time, so a short pause goes unnoticed. A slow chunk is averaged out over the round.
-- **Cost:** each chunk's output must be kept per tick, then joined tick by tick.
-- **Cost:** in real time, devices are ahead of what was sent. On Ctrl+C we either send the rest of the round, or throw it away and correct the fault log and counters to match.
-- **Cost:** one more number to tune, the round length.
-
-**C. Chunks run freely** into a buffer each; a merger sends a tick once every chunk has finished it.
-
-- **Gain:** no common stop. A slow chunk holds up the others only when their buffers are full, which suits long route searches best.
-- **Cost:** the most complex. It needs limits on how far a chunk may run ahead, its own scheduling, and care to avoid deadlock when a sink is slow.
-- **Cost:** has B's Ctrl+C problem, with every chunk at a different tick.
-- **Cost:** the merger still waits for the slowest chunk, so average throughput gains little.
-
-**Measured** in a throwaway benchmark on the 8-thread laptop: 100 ms tick, 1 Hz reports, unthrottled, simple movement, position noise, JSON encoding with `strconv`, no faults or sinks. One run each, so small differences mean nothing. C was not measured.
-
-| Devices | A, 1 tick | B, 10 ticks | B, 50 ticks |
-| --- | --- | --- | --- |
-| 100 | 0.73M events/s | 1.41M | 2.32M |
-| 10,000 | 2.82M | 3.29M | 3.26M |
-| 100,000 | 3.27M | 3.32M | 2.91M |
-
-- The performance target is 0.1M events/s, so A has about 30 times what is needed before faults and sinks. At 100,000 devices it needs about 3 ms of each 100 ms tick.
-- B wins clearly only for small fleets. For 100 devices over one virtual hour (360,000 events), that is roughly 0.2 s instead of 0.5 s.
-
-**Why A:** it is enough, and B stays cheap to add. The chunk function takes a tick range, `run(from, to)`, and A always passes one tick. If small unthrottled runs turn out too slow, use longer rounds only with `speedup: max`: no wall clock is involved there, so Ctrl+C can simply finish the round, and B's main cost disappears. Real-time runs would stay on A. C is worth another look only if roads are built and route searches hold up ticks.
-
 ## Decision 2: what sink queues carry
 
-The question is where an event is encoded: in the workers before the queue, or in each sink after it.
-
-**A. Encoded bytes, one encoder per format (chosen).** Each sink says which encoder it needs. Workers run each distinct encoder once per event, on the original struct, so nothing is ever decoded. A queue item is one chunk's output for one tick in one format: the bytes, plus the device index and end position of each event. Sinks with the same format share the item and never change it: the file sink writes the bytes, HTTP copies lines into requests, MQTT sends one line per message. Tile38 has its own encoder, run only if used, and sends commands in batches.
+**Encoded bytes, one encoder per format.** Each sink says which encoder it needs. Workers run each distinct encoder once per event, on the original struct, so nothing is ever decoded. A queue item is one chunk's output for one tick in one format: the bytes, plus the device index and end position of each event. Sinks with the same format share the item and never change it: the file sink writes the bytes, HTTP copies lines into requests, MQTT sends one line per message. Tile38 has its own encoder, run only if used, and sends commands in batches.
 
 - **Gain:** all JSON sinks send identical bytes, as outputs.md requires, because JSON is encoded only once.
 - **Gain:** sinks are simple. They move bytes and know nothing about events.
@@ -81,38 +49,7 @@ The question is where an event is encoded: in the workers before the queue, or i
 - **Cost:** encoding happens even if the output is thrown away, by `discard://` or by `when-slow: drop`.
 - **Cost:** tests that check values must decode lines first.
 
-**B. Structs,** encoded by each sink.
-
-- **Gain:** a sink can use an event's values while sending, to filter or merge.
-- **Gain:** tests can compare values directly.
-- **Gain:** `discard://` and dropped events cost no encoding.
-- **Cost:** every sink encodes every event again, on its own single goroutine.
-- **Cost:** identical bytes depend on every sink calling the same encoder in the same way.
-- **Cost:** each kind of record (event, truth, fault) needs its own typed path to its sink.
-
-**C. Both the struct and its bytes.**
-
-- **Gain:** fast for JSON sinks, and sinks can still use the values.
-- **Cost:** about 1.5 times the memory of A, and two versions of each event to keep in step. Nothing in the specs uses the structs.
-
-| Area | A. Bytes | B. Structs |
-| --- | --- | --- |
-| Encoding work, 3 JSON sinks | Once per event | 3 times per event |
-| Most one file sink can take | About 12M events/s | About 4M events/s |
-| A full queue of 100,000 events | About 13 MB | About 6 MB |
-| HTTP: same connection per device | From the device index | From the event |
-| HTTP: retry | Resends the same request body | The same, once encoded |
-| MQTT: `{id}` and `{group}` in the topic | Looked up in the plan by device index | The same |
-| `show-faults` | Added by the worker | Added by each sink's encoder |
-| Truth and fault log | Same path as events | Own typed path |
-| Adding a JSON sink | Send bytes | Encode, then send |
-| Adding a non-JSON sink | Write its encoder, which runs in the workers | Write its encoder, which runs in the sink |
-
-The rates are calculated from benchmarks of encoding (174 ns per event) and file writes (84 ns per event). The queue sizes are estimates, from about 130 bytes per event for A and 60 for B. Sinks share items, so several sinks don't multiply the memory.
-
-**Encoding speed** matters more than where encoding happens. The precision of every field is fixed, so numbers are formatted as scaled integers. Prototypes, with a ready-made timestamp: `encoding/json` (before) about 1,090 ns per event, `strconv` 585 ns, scaled integers 88 ns. The finished encoder also formats the timestamp and takes 174 ns.
-
-**Why A:** speed does not decide this. With the fast encoder, B spends about 2% of one CPU core per sink at the target of 100,000 events/s, and either option can keep up. A wins because it guarantees identical bytes and keeps every sink simple, and other formats only need an encoder. B is better only for sinks that need an event's values while sending, and none are planned. Changing from A to B later means changing the queue item and every sink; the simulation, chunks and tick loop would stay the same.
+The precision of every field is fixed, so numbers are formatted as scaled integers. The encoder takes 174 ns per event, timestamp included.
 
 ## Decisions 3 and 4
 
@@ -135,15 +72,6 @@ The rates are calculated from benchmarks of encoding (174 ns per event) and file
 - **Routes:** braking limits are worked out once per route and group, then shared. A long route costs no more per tick than a short one.
 - **Queues:** counted in events. With `wait`, a full queue blocks the tick loop. With `drop`, new events are discarded and counted.
 - **Buffers:** left to the garbage collector. Reusing them needs reference counts across sinks, so only if profiling shows a need.
-
-## Alternative architectures
-
-| Architecture | Better | Worse |
-| --- | --- | --- |
-| **Chunks and workers** (chosen) | Ordered without a sort, no locks, few goroutines | Every device is visited every tick, even if it has nothing to report |
-| **One goroutine per device** | Simplest device code, familiar Go style | At 100,000 devices: over 200 MB of stacks and 1 million wake-ups a second. Output must be sorted |
-| **One stage per step** (move → noise → faults → encode, joined by channels) | Stages are separate and easy to swap | The slowest stage limits speed, and every device crosses several channels per tick. Parallel stages need reordering |
-| **Event queue** (a device wakes only when something is due) | Least work when reports are rare, such as one a minute. The only one that could beat the chosen design on speed, and only for such fleets | Movement and noise must jump over many ticks at once, but noise.md requires a step every tick, so that spec would have to change. Harder to test |
 
 ## Known limits
 
