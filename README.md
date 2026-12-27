@@ -1,12 +1,13 @@
-# Gpulse
+# Gpuls
 
-Gpulse simulates a fleet of moving GPS devices and streams their positions, to test a backend that receives GPS data. Use it to see how the backend copes with imperfect data, and how much load it takes.
+Gpuls simulates a fleet of moving GPS devices and streams their positions, to test a backend that receives GPS data. Use it to see how the backend copes with imperfect data, and how much load it takes.
 
 - **Repeatable:** the same version, scenario and seed give byte-identical output on the same platform, however many workers run.
 - **Realistic:** positions, speeds and headings carry the errors of a real GPS receiver, and the true positions can be written alongside.
+- **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** Fault injection (signal loss, duplicates, jumps and more), waypoint routes, HTTP, MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
+> **In development.** Waypoint routes, HTTP, MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -46,10 +47,12 @@ Each event is one JSON object per line:
 | --- | --- |
 | `id` | Group name and device number |
 | `seq` | Report number of the device, from 1 |
-| `ts` | Simulated time, UTC |
+| `ts` | Simulated time by the device's clock, UTC |
 | `lat`, `lon` | Degrees |
 | `speed` | m/s |
 | `heading` | Degrees clockwise from north |
+
+With `show-faults`, events hit by a fault end with a list such as `"faults":["jump","skew"]`.
 
 Everything else, such as the settings and the final counts, goes to stderr, so the output can be piped.
 
@@ -80,10 +83,12 @@ Settings come from a YAML file (`-c file`), from flags, or both. Flags have the 
 | `bbox` | required | Area to drive in, `minLon,minLat,maxLon,maxLat` |
 | `sink` | required | Where events go, see [Sinks](#sinks). Repeat the flag, or use a list in the file |
 | `truth` | off | Where true positions go, see [Ground truth](#ground-truth) |
+| `fault-log` | off | Where fault records go, see [Fault log](#fault-log) |
+| `show-faults` | false | List the faults that hit an event in the event itself, for debugging |
 | `entities`, `-n` | 100 | Number of devices, if there are no `groups` |
 | `mover` | `random` | How devices move. Only `random` for now: straight lines with random turns |
 | `speed-min`, `speed-max` | 8, 36 | Each device gets a constant speed in this range, m/s |
-| `turn-every` | 5m | Time between turns |
+| `turn-every` | 5m | Time between turns. A multiple of `tick` |
 | `report-every` | 1s, or `tick` if longer | How often each device reports. A multiple of `tick` |
 | `ramp-up` | 0 | Start the devices evenly over this time |
 | `seed` | random, printed | Same seed, same events |
@@ -94,6 +99,7 @@ Settings come from a YAML file (`-c file`), from flags, or both. Flags have the 
 | `workers`, `-w` | one per CPU | Parallel workers. Never changes the output |
 | `groups` | none | File only, see [Device groups](#device-groups) |
 | `noise` | on | File only, see [Noise](#noise) |
+| `faults` | none | File only, see [Faults](#faults) |
 
 `--clean` and `--force` exist only as flags.
 
@@ -118,11 +124,16 @@ groups:
     noise: tracker
 
 noise: {sigma: 4, tau: 30s}
+faults:
+  dropout: {per-hour: 0.5, duration: 10s..2m}
+  duplicate: {probability: 0.001}
+  frozen: {at: 10m, duration: 5m, devices: [taxis-7]}
 
 sink:
   - file://events.jsonl
   - {to: "stdout://", when-slow: drop}
 truth: file://truth.jsonl
+fault-log: file://faults.jsonl
 ```
 
 Mistakes are reported all at once, with file and line:
@@ -134,7 +145,7 @@ demo.yaml:6: groups[1].speed-max: -3 must be above 0
 
 ### Device groups
 
-Each group needs a `name` and a `count`. It can override `mover`, `speed-min`, `speed-max`, `turn-every`, `report-every` and `noise`. Resizing one group does not change the events of the others.
+Each group needs a `name` and a `count`. It can override `mover`, `speed-min`, `speed-max`, `turn-every`, `report-every`, `noise` and `faults`. Resizing one group does not change the events of the others.
 
 ### Noise
 
@@ -146,7 +157,59 @@ Noise is on by default. Set it for the whole fleet or per group:
 | `survey`, `tracker`, `phone`, `city` | Presets, from most to least accurate |
 | `{sigma: 4, tau: 30s, speed-sigma: 0.2}` | Typical error in metres per axis, how long an error lasts, and typical speed error in m/s. These are the defaults |
 
-`--clean` turns noise off everywhere and changes nothing else.
+`--clean` turns all noise and faults off everywhere and changes nothing else.
+
+### Faults
+
+Faults are off by default. They change what a device reports or when it is sent, never where it really is. Each fault is a key under `faults`, with one rule or a list of rules:
+
+| Fault | Effect | Settings and defaults |
+| --- | --- | --- |
+| `dropout` | Reports are lost for a while | `duration: 10s..2m` |
+| `fatal` | The device stops for good | |
+| `store-forward` | Events are held, then sent in a burst. Above `max-held` the oldest are lost | `duration: 30s..10m`, `max-held: 1000` |
+| `jump` | The position is off by one fixed distance | `duration: 1s..5s`, `distance: 50..500` metres |
+| `drift` | The position wanders off | `duration: 1m..10m`, `sigma: 30` metres, `tau: 60s` |
+| `frozen` | The last fix repeats while time goes on | `duration: 10s..5m` |
+| `skew` | The device's clock is off by `offset`, and by `ms-per-minute` more as time passes | `duration: 1m..10m`, `offset: -5s..5s`, `ms-per-minute: 0` |
+| `duplicate` | An event is sent again, with the same `seq` | `copies: 1` |
+| `reorder` | An event is sent a few reports late | `delay: 2..5` reports |
+| `null-island` | The position is 0, 0 | `duration: 1s..10s` |
+
+`a..b` draws a value from that range each time. A single value works too, for example `duration: 30s`.
+
+Each rule also says what starts it:
+
+| Setting | Meaning |
+| --- | --- |
+| `per-hour` | Average starts per device in a simulated hour. For all faults but `duplicate` and `reorder`. At most 3600, or less with a `tick` above 100ms |
+| `probability` | Chance for each report, 0 to 1. For `duplicate` and `reorder` |
+| `at` | A fixed time from the start of the run, instead of a likelihood |
+
+A `skew` rule with none of these lasts the whole run.
+
+By default a rule covers the whole fleet. `group: trucks`, `devices: [taxis-7]` and `share: 0.3` (a 30% chance for each device to be affected) limit it. A group's own `faults` replace the top-level ones, so `faults: {}` turns them off for a group.
+
+`faults: random` turns every fault on, with likelihoods drawn from the seed. They are printed at the start, ready to copy into a scenario.
+
+### Fault log
+
+`fault-log` writes one record per fault, when it ends:
+
+```json
+{"id":"taxis-7","type":"frozen","first_seq":601,"last_seq":900,"start":"2030-01-01T06:10:00.000Z","detail":{}}
+```
+
+`first_seq` and `last_seq` are the reports it covers, and `start` is true simulated time. For `fatal`, both numbers are the first report that was not taken. `detail` depends on the fault:
+
+| Fault | Detail |
+| --- | --- |
+| `jump` | `distance` in metres, `bearing` in degrees |
+| `skew` | `offset_ms` |
+| `reorder` | `delay` in reports, and `lost` |
+| `store-forward` | `lost`, the number of held events that were never sent |
+
+Held events are lost when the run ends, the device stops, or more than `max-held` are waiting.
 
 ### Sinks
 
@@ -165,7 +228,7 @@ Every sink gets every event, through a queue of its own. In a file, a sink can a
 
 ### Ground truth
 
-`truth` writes where each device really was at every report, before noise. Records look like events, with `"mode":"moving"` or `"mode":"stopped"` at the end. Match them to events by `id` and `seq`.
+`truth` writes where each device really was at every report, before noise and faults. Records look like events, with `"mode":"moving"` or `"mode":"stopped"` at the end. Match them to events by `id` and `seq`. A record without an event was lost to a fault.
 
 Truth files get large. You can also leave `truth` off and get the true positions later, by running the same scenario and seed with `--clean`.
 

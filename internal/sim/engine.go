@@ -27,7 +27,8 @@ func NewEngine(cnfg Config) (*Engine, error) {
 }
 
 // Stats returns the delivery counts of each sink, in the order of
-// Config.Sinks, then of Config.Truth if it is set. Call it after Run.
+// Config.Sinks, then of Config.Truth and Config.FaultLog if they are set. Call
+// it after Run.
 func (e *Engine) Stats() []sink.Stats { return e.stats }
 
 // Run simulates until SimDuration is over or ctx is cancelled, then delivers
@@ -47,6 +48,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	if e.config.Truth != nil {
 		outputs = append(outputs, *e.config.Truth)
 	}
+	if e.config.FaultLog != nil {
+		outputs = append(outputs, *e.config.FaultLog)
+	}
 	queues := make([]*sink.Queue, len(outputs))
 	for i, o := range outputs {
 		queues[i] = sink.NewQueue(delivery, o.Sink, o.Queue, o.WhenSlow)
@@ -63,11 +67,12 @@ func (e *Engine) Run(ctx context.Context) error {
 			encoders = append(encoders, enc)
 		}
 	}
-	if e.config.Truth != nil {
-		format[len(outputs)-1] = len(encoders)
+	// Truth and the fault log come after the encoders' batches.
+	for i := len(e.config.Sinks); i < len(outputs); i++ {
+		format[i] = len(encoders) + i - len(e.config.Sinks)
 	}
 
-	err := e.generate(ctx, e.spawn(encoders), func(chunks []*chunk) {
+	push := func(chunks []*chunk) {
 		for i, q := range queues {
 			batches := make([]*sink.Batch, len(chunks))
 			for j, c := range chunks {
@@ -75,7 +80,15 @@ func (e *Engine) Run(ctx context.Context) error {
 			}
 			q.Push(ctx, batches)
 		}
-	})
+	}
+	chunks := e.spawn(encoders)
+	err := e.generate(ctx, chunks, push)
+	if e.config.FaultLog != nil {
+		for _, c := range chunks {
+			c.finish()
+		}
+		push(chunks)
+	}
 
 	errs := []error{err}
 	e.stats = make([]sink.Stats, len(queues))

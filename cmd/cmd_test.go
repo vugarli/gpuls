@@ -50,6 +50,56 @@ func TestCleanRunEqualsTruth(t *testing.T) {
 	}
 }
 
+// The same must hold with faults, for every report that the faulty run took.
+func TestCleanRunCoversFaultyTruth(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const text = `
+bbox: "1,1,2,2"
+duration: 5m
+speedup: max
+seed: 1
+sink: file://events.jsonl
+faults: {fatal: {at: 1m, share: 0.5}, frozen: {per-hour: 60}, skew: {offset: 1h}}
+`
+	if err := os.WriteFile("s.yaml", []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"run -c s.yaml --truth file://truth.jsonl --fault-log file://faults.jsonl --show-faults",
+		"run -c s.yaml --sink file://clean.jsonl --clean",
+	} {
+		if code, out := gpulse(t, line); code != 0 {
+			t.Fatal(out)
+		}
+	}
+	lines := func(name string) []string {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
+	clean := map[string]bool{}
+	for _, l := range lines("clean.jsonl") {
+		clean[l] = true
+	}
+	truth := lines("truth.jsonl")
+	if len(truth) >= len(clean) {
+		t.Errorf("%d truth records and %d clean events: no device had a fatal error", len(truth), len(clean))
+	}
+	for _, l := range truth {
+		if !clean[strings.ReplaceAll(l, `,"mode":"moving"}`, "}")] {
+			t.Fatalf("not in the clean run: %s", l)
+		}
+	}
+	if l := lines("events.jsonl")[0]; !strings.Contains(l, `"faults":["skew"]`) {
+		t.Errorf("--show-faults does not show the skew: %s", l)
+	}
+	if n := len(lines("faults.jsonl")); n < 100 {
+		t.Errorf("only %d fault records", n)
+	}
+}
+
 func TestExitCodesAndFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const quick = "run --bbox 1,1,2,2 --duration 2s --speedup max --seed 1 "

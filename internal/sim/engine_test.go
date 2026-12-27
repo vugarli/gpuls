@@ -254,6 +254,33 @@ func TestRandomMover(t *testing.T) {
 	}
 }
 
+// Steps can be many times longer than the area.
+func TestLongStepsStayInside(t *testing.T) {
+	cfg := testConfig()
+	cfg.TickDuration = time.Minute
+	cfg.SimDuration = 2 * time.Hour
+	cfg.Groups[0].MinSpeed, cfg.Groups[0].MaxSpeed = 500, 1000
+	for _, e := range parse(t, output(t, cfg)) {
+		if w := cfg.World; e.Lat < w.MinLat || e.Lat > w.MaxLat || e.Lon < w.MinLong || e.Lon > w.MaxLong {
+			t.Fatalf("%s left the area: %v, %v", e.ID, e.Lat, e.Lon)
+		}
+	}
+}
+
+func TestBounce(t *testing.T) {
+	for _, c := range []struct {
+		v, want float64
+		turned  bool
+	}{
+		{11, 11, false}, {13, 11, true}, {9, 11, true}, // one bounce
+		{15, 11, false}, {7, 11, false}, {17, 11, true}, {5, 11, true}, {10, 10, false}, {12, 12, false},
+	} {
+		if got, turned := bounce(c.v, 10, 12); got != c.want || turned != c.turned {
+			t.Errorf("bounce(%v) = %v, %v, want %v, %v", c.v, got, turned, c.want, c.turned)
+		}
+	}
+}
+
 // idEncoder is a second format: one device ID per line.
 type idEncoder struct{}
 

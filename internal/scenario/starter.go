@@ -11,6 +11,9 @@ sink:                             # one or more
 
 # truth: file://truth.jsonl      # true positions, to compare events with
 
+# fault-log: file://faults.jsonl  # one record per fault
+# show-faults: true               # list the faults in each event, for debugging
+
 # seed: 4558                      # same seed, same events; random if not set
 # start: "2030-01-01T06:00:00Z"
 duration: 4m                      # 0 = until Ctrl+C
@@ -29,8 +32,15 @@ turn-every: 5m
 noise: {sigma: 4, tau: 30s}       # typical error in metres, and how long it lasts;
                                   # or off, survey, tracker, phone, city
 
+# Faults are off unless set: random, or any of dropout, fatal, store-forward,
+# jump, drift, frozen, skew, duplicate, reorder and null-island.
+# faults:
+#   dropout: {per-hour: 0.5, duration: 10s..2m}   # by chance, average per device
+#   duplicate: {probability: 0.001}               # chance for each report
+#   frozen: {at: 1m, duration: 30s, share: 0.3}   # at a fixed time, 30% of devices
+
 # Use groups instead of entities for a mixed fleet. A group can override
-# mover, speed-min, speed-max, turn-every, report-every and noise.
+# mover, speed-min, speed-max, turn-every, report-every, noise and faults.
 # groups:
 #   - {name: taxis, count: 90}
 #   - {name: trucks, count: 10, speed-max: 14, report-every: 10s}

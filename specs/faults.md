@@ -42,12 +42,32 @@ Exact behaviour:
 
 - **Store-and-forward:** held events keep their original timestamps and are sent oldest first, before the next live event. Above `max-held` the oldest are lost.
 - **Jump:** one offset is drawn and kept for the whole period. Speed and heading stay normal.
-- **Drift:** added on top of normal noise, from its own stream. It works with noise off too.
+- **Drift:** added on top of normal noise, from its own stream. It works with noise off too. It builds up from zero, because a sudden offset is a jump.
 - **Frozen:** the whole fix repeats, including speed and heading. Timestamp and sequence number advance.
 - **Skew:** `offset` is a step, and `ms-per-minute` makes the error grow while the fault lasts. A `skew` rule with neither a likelihood nor `at` lasts the whole run.
 - **Duplicate:** the copy is identical, with the same sequence number, and follows the original directly.
-- **Reorder:** the event is sent `delay` reports late, after at least one newer event. A delay of 1 would have no effect, because rule 5 would sort the two back into order.
+- **Reorder:** the event is sent `delay` reports late, so normally after a newer event. It has no visible effect if the reports in between are late or lost too. A delay of 1 would have no effect, because rule 5 would sort the two back into order.
 - **Null island:** only latitude and longitude become 0.
+
+Limits:
+
+| Key | Allowed |
+| --- | --- |
+| `per-hour` | 0 to 3600, and at most one start in 10 ticks on average: 360 with a 1 s tick, 6 with a 1 min tick |
+| `probability` | 0 to 1 |
+| `share` | Above 0, at most 1 |
+| `duration`, `tau` | Above 0 |
+| `max-held` | 1 to 1,000,000 |
+| `distance` | 0 to 1,000,000 m |
+| `sigma` | 0 to 10,000 m |
+| `offset` | -200000h to 200000h, enough for a GPS week rollover |
+| `ms-per-minute` | -60,000 to 60,000 |
+| `copies` | 1 to 1000 |
+| `delay` | 2 to 1,000,000 reports |
+
+A fault can start only once per tick, so a higher `per-hour` would give a rate that is more than 5% too low. For the same reason, `faults: random` needs a tick of at most 3 minutes.
+
+A `skew` rule that lasts the whole run can't have a `duration`.
 
 ## Faults need to happen in deterministic manner
 To have this nature faults need to derive seed from the master seed.
@@ -111,6 +131,7 @@ faults:
 - `at` counts from the start of the run. A single fault with `at` hits the first report from then on.
 - A rule has either `at` or a likelihood, never both. Only `skew` may have neither.
 - `devices`, `group` and `share` limit a rule. Inside a group's own `faults`, `group` is not allowed.
+- A top-level rule that names a group with its own `faults`, or a device in one, is an error, because it would never apply.
 - A device that has not started yet when `at` comes, because of `ramp-up`, skips that rule.
 - `share: 0.3` picks each matching device with a 30% chance, by its own seed. In a small group the real share can differ noticeably.
 
@@ -127,6 +148,8 @@ There is one record per fault, with the first and last report it covers:
 - `start` is true virtual time, never the skewed clock.
 - `detail` holds the drawn values, such as the jump distance or clock offset, and `lost`, the number of held events that were never sent.
 - Records are written when the fault ends, ordered by end time, then device, then fault.
+- Store-and-forward and reorder end, for the log, once their held events have been sent or lost, as `lost` is not known earlier. `last_seq` is not affected.
+- An event held by both is counted as lost by store-and-forward while that holds it, and by reorder after that.
 - For a fatal error both numbers are that of the first report that was not taken.
 - A fault still active when the run ends or its device dies is logged with the device's last sequence number.
 - A fault is logged even if another one hides it, for example a duplicate of an event lost in a dropout.
@@ -136,7 +159,7 @@ There is one record per fault, with the first and last report it covers:
 
 - Every injected fault is recorded in the fault log with device, sequence number and type.
 - With noise off, every difference between an event and its truth record is explained by a log entry, and so is every truth record without an event.
-- Enabling one fault leaves the log entries of all others unchanged. Fatal error is the exception, because it ends the device.
+- Enabling one fault leaves the log entries of all others unchanged. Fatal error is the exception, because it ends the device. So are `lost` and the time of writing: they depend on what other delivery faults lose or hold back.
 - Over a long run, how often each fault starts is within 5% of the configured rate, counted over the time it was not already active.
 - The truth output is the same with faults on and off, except that it ends earlier for a device with a fatal error.
 - Each fault has a test showing its effect on a single device.

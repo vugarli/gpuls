@@ -30,12 +30,14 @@ var Flags = []Flag{
 	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat` (required)"},
 	{"sink", "", "`address`: file://path, stdout:// or discard:// (required, repeatable)"},
 	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
+	{"fault-log", "", "`address` for one record per fault, takes the same as sink (default off)"},
+	{"show-faults", "", "list the faults that hit an event in the event itself, for debugging"},
 	{"entities", "n", "`number` of devices (default 100)"},
 	{"seed", "", "random seed, any `integer` (random if not set)"},
 	{"mover", "", "movement `model`: random (default random)"},
 	{"speed-min", "", "minimum speed in `m/s` (default 8)"},
 	{"speed-max", "", "maximum speed in `m/s` (default 36)"},
-	{"turn-every", "", "`time` between turns of the random mover (default 5m)"},
+	{"turn-every", "", "`time` between turns of the random mover, a multiple of tick (default 5m)"},
 	{"report-every", "", "`time` between reports of a device, a multiple of tick (default 1s, or tick if longer)"},
 	{"ramp-up", "", "start devices evenly over this `time` (default 0)"},
 	{"start", "", "simulated start `time`, RFC 3339 (default 2049-06-30T13:30:00Z)"},
@@ -47,18 +49,22 @@ var Flags = []Flag{
 
 // Keys that the specs define but that nothing implements yet.
 var (
-	laterKeys = []string{"routes", "faults", "show-faults", "fault-log", "report",
+	laterKeys = []string{"routes", "report",
 		"route", "accel-max", "brake-max", "turn-accel-max"}
 	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
 )
 
-// Scenario is a checked run. Config.Sinks and Config.Truth are empty, because
-// opening sinks can create files.
+// Scenario is a checked run. Config.Sinks, Config.Truth and Config.FaultLog are
+// empty, because opening sinks can create files.
 type Scenario struct {
-	Config sim.Config
-	Groups []Group // the readable form of Config.Groups
-	Sinks  []Sink
-	Truth  *Sink // nil means off
+	Config   sim.Config
+	Groups   []Group // the readable form of Config.Groups
+	Sinks    []Sink
+	Truth    *Sink // nil means off
+	FaultLog *Sink // nil means off
+
+	// What faults: random stands for, as a value for faults. Empty if not used.
+	RandomFaults string
 }
 
 // Group holds a group's settings after the top-level ones have been applied.
@@ -69,6 +75,7 @@ type Group struct {
 	SpeedMin, SpeedMax     float64
 	TurnEvery, ReportEvery time.Duration
 	Noise                  *sim.Noise // nil means off
+	Faults                 []sim.Fault
 }
 
 type Sink struct {
@@ -79,12 +86,12 @@ type Sink struct {
 }
 
 // Load reads the file at path, if any, and puts the given flags over its
-// top-level keys. With clean, noise is checked and then turned off everywhere.
-// The error lists every problem found.
+// top-level keys. With clean, noise and faults are checked and then
+// turned off everywhere. The error lists every problem found.
 func Load(path string, flags map[string][]string, clean bool) (*Scenario, error) {
 	l := &loader{file: path}
 
-	known := []string{"groups", "noise"}
+	known := []string{"groups", "noise", "faults"}
 	for _, f := range Flags {
 		known = append(known, f.Name)
 	}
@@ -129,10 +136,12 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 	cfg.Seed = read(l, top, "seed", rand.IntN(1_000_000), parseInt).val
 	cfg.StartTime = read(l, top, "start", time.Date(2049, time.June, 30, 13, 30, 0, 0, time.UTC), parseStart).val
 	cfg.Workers = read(l, top, "workers", runtime.NumCPU(), intFrom(1)).val
+	cfg.ShowFaults = read(l, top, "show-faults", false, parseBool).val
 	speedup := read(l, top, "speedup", 1, parseSpeedup)
 	cfg.SimSpeedup = speedup.val
 
 	tick := read(l, top, "tick", 100*time.Millisecond, positiveDuration)
+	l.tick = tick
 	duration := read(l, top, "duration", time.Minute, parseDuration)
 	rampUp := read(l, top, "ramp-up", 0, parseDuration)
 	cfg.TickDuration, cfg.SimDuration, cfg.RampUp = tick.val, duration.val, rampUp.val
@@ -149,11 +158,15 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 		}
 	}
 
-	s.Groups = l.groups(top, tick)
+	var random bool
+	s.Groups, random = l.groups(top, tick, cfg.Seed)
+	if random && !clean {
+		s.RandomFaults = likelihoods(randomFaults(cfg.Seed))
+	}
 	for i := range s.Groups {
 		g := &s.Groups[i]
 		if clean {
-			g.Noise = nil
+			g.Noise, g.Faults = nil, nil
 		}
 		cfg.Groups = append(cfg.Groups, sim.Group{
 			Name: g.Name, Count: g.Count,
@@ -161,6 +174,7 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 			MinSpeed: g.SpeedMin, MaxSpeed: g.SpeedMax,
 			ReportEvery: g.ReportEvery,
 			Noise:       g.Noise,
+			Faults:      g.Faults,
 		})
 	}
 
@@ -180,12 +194,13 @@ type device struct {
 	speedMin, speedMax     setting[float64]
 	turnEvery, reportEvery setting[time.Duration]
 	noise                  setting[*sim.Noise]
+	faults                 setting[*faultPlan]
 }
 
-var deviceKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every", "noise"}
+var deviceKeys = []string{"mover", "speed-min", "speed-max", "turn-every", "report-every", "noise", "faults"}
 
 // device reads a section over base, which supplies the settings it lacks.
-func (l *loader) device(from section, base device) device {
+func (l *loader) device(from section, base device, inGroup bool) device {
 	return device{
 		mover:       readOver(l, from, "mover", base.mover, parseMover),
 		speedMin:    readOver(l, from, "speed-min", base.speedMin, parseSpeed),
@@ -193,6 +208,7 @@ func (l *loader) device(from section, base device) device {
 		turnEvery:   readOver(l, from, "turn-every", base.turnEvery, positiveDuration),
 		reportEvery: readOver(l, from, "report-every", base.reportEvery, positiveDuration),
 		noise:       l.noise(from, base.noise),
+		faults:      l.faults(from, base.faults, inGroup),
 	}
 }
 
@@ -230,16 +246,17 @@ func parseNoise(s string) (*sim.Noise, string) {
 	return &n, ""
 }
 
-func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
+// groups also returns whether any group uses random faults.
+func (l *loader) groups(top section, tick setting[time.Duration], seed int) (groups []Group, random bool) {
 	noise := defaultNoise
 	base := l.device(top, device{
 		mover:       byDefault("random"),
 		speedMin:    byDefault(8.0),
 		speedMax:    byDefault(36.0),
-		turnEvery:   byDefault(5 * time.Minute),
+		turnEvery:   byDefault((5*time.Minute + tick.val - 1) / tick.val * tick.val), // whole ticks
 		reportEvery: byDefault(max(time.Second, tick.val)),
 		noise:       byDefault(&noise),
-	})
+	}, false)
 	entities := read(l, top, "entities", 100, intFrom(1))
 
 	list, given := top["groups"]
@@ -247,19 +264,23 @@ func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
 		if entities.val > maxDevices {
 			l.bad(entities.value, "must be at most %d", maxDevices)
 		}
-		return []Group{l.group("device", entities.val, base, tick)}
+		groups = []Group{l.group("device", entities.val, base, tick)}
+		l.resolveFaults(groups, []setting[*faultPlan]{base.faults}, base.faults, seed)
+		return groups, base.faults.val != nil && base.faults.val.random
 	}
 	if entities.set {
 		l.bad(entities.value, "is not allowed together with groups")
 	}
 
 	items := l.items(list)
-	groups := make([]Group, 0, len(items))
+	var plans []setting[*faultPlan]
+	identified := true // all groups have a valid name and count
 	names := map[string]bool{}
 	total := 0
 	for _, item := range items {
 		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...), laterKeys)
 		if sec == nil {
+			identified = false
 			continue
 		}
 		name := read(l, sec, "name", "", parseName)
@@ -280,12 +301,20 @@ func (l *loader) groups(top section, tick setting[time.Duration]) []Group {
 		} else {
 			total += count.val
 		}
-		groups = append(groups, l.group(name.val, count.val, l.device(sec, base), tick))
+		identified = identified && name.set && name.ok && count.set && count.ok
+		settings := l.device(sec, base, true)
+		groups = append(groups, l.group(name.val, count.val, settings, tick))
+		plans = append(plans, settings.faults)
+		random = random || settings.faults.val != nil && settings.faults.val.random
+	}
+	// Otherwise a correct reference could look wrong.
+	if identified {
+		l.resolveFaults(groups, plans, base.faults, seed)
 	}
 	if total == 0 && l.err() == nil {
 		l.add(list, "need at least one device in total")
 	}
-	return groups
+	return groups, random
 }
 
 // group checks the settings that depend on each other.
@@ -303,6 +332,9 @@ func (l *loader) group(name string, count int, m device, tick setting[time.Durat
 		} else {
 			l.bad(tick.value, "must divide report-every, which is %v by default", short(every.val))
 		}
+	}
+	if turn := m.turnEvery; tick.ok && turn.ok && turn.val%tick.val != 0 {
+		l.bad(turn.value, "must be a multiple of tick, which is %v", short(tick.val))
 	}
 	return Group{
 		Name: name, Count: count, Mover: m.mover.val,
@@ -332,12 +364,17 @@ func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
 		l.missing("sink", "at least one is needed")
 	}
 
-	if v, given := top["truth"]; given {
-		out, slow := l.sink(v, used)
-		if slow.val == sink.Drop {
-			l.bad(slow.value, "cannot be used here, because an incomplete reference is misleading")
+	for _, ref := range []struct {
+		key string
+		to  **Sink
+	}{{"truth", &s.Truth}, {"fault-log", &s.FaultLog}} {
+		if v, given := top[ref.key]; given {
+			out, slow := l.sink(v, used)
+			if slow.val == sink.Drop {
+				l.bad(slow.value, "cannot be used here, because an incomplete reference is misleading")
+			}
+			*ref.to = &out
 		}
-		s.Truth = &out
 	}
 }
 
@@ -452,6 +489,16 @@ func parseStart(s string) (time.Time, string) {
 		return t, "must be an RFC 3339 time, like 2030-01-01T06:00:00Z"
 	}
 	return t, ""
+}
+
+func parseBool(s string) (bool, string) {
+	switch s {
+	case "true":
+		return true, ""
+	case "false":
+		return false, ""
+	}
+	return false, "must be true or false"
 }
 
 func parseWhenSlow(s string) (sink.WhenSlow, string) {

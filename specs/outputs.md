@@ -23,8 +23,6 @@ One JSON object per event for every sink except [Tile38](#tile38), fields always
 
 With `show-faults: true`, for debugging, events hit by a fault get a last field with the fault keys, such as `"faults":["jump","skew"]`. A duplicate and its original both list `duplicate`. Other fields don't change. It is off by default, since a real backend would never see it.
 
-Today: `show-faults` does not exist yet.
-
 ## Sinks
 
 The set stays small. Other systems can be fed by transforming the output downstream.

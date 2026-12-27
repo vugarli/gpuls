@@ -11,7 +11,11 @@ type JSON struct{}
 
 // AppendEvent does not escape the ID: device names only use letters, digits, - and _.
 func (JSON) AppendEvent(dst []byte, e *Event) []byte {
-	return append(appendFix(dst, e), "}\n"...)
+	dst = appendFix(dst, e)
+	if e.Faults != 0 {
+		dst = appendFaults(dst, e.Faults)
+	}
+	return append(dst, "}\n"...)
 }
 
 func (JSON) AppendTruth(dst []byte, t *Truth) []byte {

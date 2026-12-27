@@ -31,13 +31,16 @@ func addScenarioFlags(c *cobra.Command) {
 	f.SortFlags = false
 	f.StringP("config", "c", "", "scenario `file` (flags override it)")
 	for _, k := range scenario.Flags {
-		if k.Name == "sink" {
+		switch k.Name {
+		case "sink":
 			f.StringArrayP(k.Name, k.Short, nil, k.Usage)
-		} else {
+		case "show-faults":
+			f.BoolP(k.Name, k.Short, false, k.Usage)
+		default:
 			f.StringP(k.Name, k.Short, "", k.Usage)
 		}
 	}
-	f.Bool("clean", false, "turn off all noise, also in groups")
+	f.Bool("clean", false, "turn off all noise and faults, also in groups")
 }
 
 func loadScenario(c *cobra.Command) (*scenario.Scenario, error) {
@@ -83,15 +86,22 @@ func newRun() *cobra.Command {
 			if s.Truth != nil {
 				specs = append(specs, *s.Truth)
 			}
+			if s.FaultLog != nil {
+				specs = append(specs, *s.FaultLog)
+			}
 			outputs, err := openSinks(specs, force)
 			if err != nil {
 				return err
 			}
 			s.Config.Sinks = outputs[:len(s.Sinks)]
+			rest := outputs[len(s.Sinks):]
 			if s.Truth != nil {
-				truth := &outputs[len(s.Sinks)]
-				truth.Name = "truth " + truth.Name
-				s.Config.Truth = truth
+				s.Config.Truth, rest = &rest[0], rest[1:]
+				s.Config.Truth.Name = "truth " + s.Config.Truth.Name
+			}
+			if s.FaultLog != nil {
+				s.Config.FaultLog = &rest[0]
+				s.Config.FaultLog.Name = "fault-log " + s.Config.FaultLog.Name
 			}
 			engine, err := sim.NewEngine(s.Config)
 			if err != nil {
@@ -169,8 +179,11 @@ func summary(c *cobra.Command, s *scenario.Scenario) {
 		if n := g.Noise; n != nil {
 			noise = fmt.Sprintf("%g m for %s, speed %g m/s", n.Sigma, n.Tau, n.SpeedSigma)
 		}
-		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s  noise=%s\n",
-			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery, noise)
+		fmt.Fprintf(w, "  %s  count=%d  mover=%s  speed=%g-%g m/s  report-every=%s  noise=%s  faults=%s\n",
+			g.Name, g.Count, g.Mover, g.SpeedMin, g.SpeedMax, g.ReportEvery, noise, g.FaultNames())
+	}
+	if s.RandomFaults != "" {
+		fmt.Fprintf(w, "  random faults, to copy into a scenario:\n    faults: %s\n", s.RandomFaults)
 	}
 }
 

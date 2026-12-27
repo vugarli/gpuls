@@ -16,4 +16,5 @@ type Device struct {
 	nextTurn   int64 // tick, for RandomMover
 	move       rand.PCG
 	noise      noiseState
+	faults     *faultState // nil if no rule applies
 }

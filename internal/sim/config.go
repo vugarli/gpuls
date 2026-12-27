@@ -23,8 +23,11 @@ type Config struct {
 	RampUp       time.Duration // each group starts its devices evenly over this time
 	Workers      int           // 0 means one per CPU
 
-	Sinks []Output
-	Truth *Output // true positions, always as JSON; nil means off
+	Sinks    []Output
+	Truth    *Output // true positions, always as JSON; nil means off
+	FaultLog *Output // one record per fault, always as JSON; nil means off
+
+	ShowFaults bool // list the faults that hit an event in the event itself
 
 	// How long queued events may still be delivered after a cancel.
 	DrainTimeout time.Duration
@@ -41,7 +44,8 @@ type Group struct {
 	// Time between two reports of a device, a multiple of the tick. 0 means every tick.
 	ReportEvery time.Duration
 
-	Noise *Noise // nil means off
+	Noise  *Noise // nil means off
+	Faults []Fault
 }
 
 // Output is a sink and how the engine feeds it.
@@ -76,6 +80,9 @@ func (sc Config) validate() error {
 			"group %s: the report interval must be a multiple of the tick", g.Name)
 		check(g.Noise == nil || g.Noise.Sigma >= 0 && g.Noise.SpeedSigma >= 0 && g.Noise.Tau > 0,
 			"group %s: noise needs sigmas of at least 0 and a tau above 0", g.Name)
+		for _, f := range g.Faults {
+			check(f.valid(), "group %s: invalid fault rule %+v", g.Name, f)
+		}
 	}
 
 	check(len(sc.Sinks) > 0, "at least one sink is needed")
@@ -84,6 +91,7 @@ func (sc Config) validate() error {
 			"%s: can't drop events in an unthrottled run, it has no target pace", o.Name)
 	}
 	check(sc.Truth == nil || sc.Truth.WhenSlow == sink.Wait, "truth can't drop records, an incomplete reference is misleading")
+	check(sc.FaultLog == nil || sc.FaultLog.WhenSlow == sink.Wait, "the fault log can't drop records, an incomplete reference is misleading")
 	return errors.Join(errs...)
 }
 
@@ -106,9 +114,11 @@ func (sc *Config) applyDefaults() {
 			sc.Sinks[i].Queue = sink.DefaultQueue
 		}
 	}
-	if sc.Truth != nil && sc.Truth.Queue == 0 {
-		truth := *sc.Truth
-		truth.Queue = sink.DefaultQueue
-		sc.Truth = &truth
+	for _, o := range []**Output{&sc.Truth, &sc.FaultLog} {
+		if *o != nil && (*o).Queue == 0 {
+			withQueue := **o
+			withQueue.Queue = sink.DefaultQueue
+			*o = &withQueue
+		}
 	}
 }

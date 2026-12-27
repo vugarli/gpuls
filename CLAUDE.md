@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults; faults are still a TODO in `chunk.run`. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
+Gpulse is a deterministic GPS telemetry simulator / load tester. The goal is to mimic real-world telemetry by adding sensor noise and injecting faults. The module is `github.com/vugarli/gpuls`, while the CLI calls itself `gpulse`.
 
 ## Commands
 
@@ -20,7 +20,6 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 # DOs
 - Read only the relevant spec section, and limit long command output.
 - Start from the Progress table in `specs/general.md` to see what is built and what is next, and update it with every feature change.
-- After every feature implementation update task ./specs/roadmap.md
 - Update `README.md` in the same commit whenever something a user sees changes: commands, flags, scenario keys, defaults, sinks, output format, exit codes, or how to build. It describes only what works today, so move a feature out of its "planned" note once it is built. Run the commands and examples you add or change.
 -  Before finishing: run the test suite. Only mark the task `done` if all tests pass.
 
@@ -43,6 +42,8 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 **Movement:** a `MoverFactory` builds one read-only `Mover` for all devices of a group; per-device state belongs in `Device`. `Step` updates the heading and calls the shared `advance`, which moves the device and reflects it off the `World` bounds.
 
 **Noise (`noise.go`):** `advance` runs every tick and `apply` only changes the reported event, after truth is recorded. In `chunk.run`, anything random must first point `c.src.PCG` at one of the device's own streams.
+
+**Faults (`faults.go`):** `changePeriods` starts and ends period faults before the report of the same tick, and `faultyReport` applies them and then sends, holds or loses the event. Each rule draws only from its own stream, also when another rule hides it, so adding a fault never moves another. Records go through `writeLog`; `finish` logs what is still active after the last tick.
 
 **Sinks (`internal/sink`):** a sink receives encoded batches, which it shares with other sinks and must not change. `Encoder()` names the format it needs, and workers run each distinct encoder (`internal/record`) once per event. `MemSink` is for tests. Variety of sinks are meant to be kept small, as egress can be later transformed by DSPs for downstream. 
 

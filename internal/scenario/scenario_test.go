@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vugarli/gpuls/internal/record"
 	"github.com/vugarli/gpuls/internal/sim"
 	"github.com/vugarli/gpuls/internal/sink"
 )
@@ -52,6 +53,9 @@ func TestDefaults(t *testing.T) {
 	if s := mustLoad(t, base+"tick: 5s", nil); s.Groups[0].ReportEvery != 5*time.Second {
 		t.Errorf("report-every is %v with a tick of 5s", s.Groups[0].ReportEvery)
 	}
+	if s := mustLoad(t, base+"tick: 7s", nil); s.Groups[0].TurnEvery != 301*time.Second {
+		t.Errorf("turn-every is %v with a tick of 7s, want 5m1s", s.Groups[0].TurnEvery)
+	}
 }
 
 func TestGroupsOverrideTopLevel(t *testing.T) {
@@ -64,8 +68,8 @@ groups:
 noise: off
 `, map[string][]string{"speed-max": {"30"}, "speed-min": {"5"}})
 	want := []Group{
-		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second, nil},
-		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second, &sim.Noise{Sigma: 15, Tau: 20 * time.Second, SpeedSigma: 0.2}},
+		{"taxis", 9, "random", 5, 30, 5 * time.Minute, 2 * time.Second, nil, nil},
+		{"trucks", 1, "random", 5, 14, time.Minute, 10 * time.Second, &sim.Noise{Sigma: 15, Tau: 20 * time.Second, SpeedSigma: 0.2}, nil},
 	}
 	if !reflect.DeepEqual(s.Groups, want) {
 		t.Errorf("got  %+v\nwant %+v", s.Groups, want)
@@ -115,7 +119,7 @@ func TestNoiseSetting(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
-	const groups = "groups: [{name: a, count: 1}, {name: b, count: 1, noise: city}]"
+	const groups = "faults: random\ngroups: [{name: a, count: 1}, {name: b, count: 1, noise: city, faults: {fatal: {at: 1s}}}]"
 	mustLoad(t, base+groups, nil) // leaves demo.yaml in the working directory
 	s, err := Load("demo.yaml", nil, true)
 	if err != nil {
@@ -124,6 +128,9 @@ func TestClean(t *testing.T) {
 	for _, g := range s.Config.Groups {
 		if g.Noise != nil {
 			t.Errorf("group %s still has noise", g.Name)
+		}
+		if g.Faults != nil {
+			t.Errorf("group %s still has faults", g.Name)
 		}
 	}
 	if _, err := load(t, base+"noise: loud", nil); err == nil {
@@ -142,6 +149,70 @@ func TestTruthSetting(t *testing.T) {
 	}
 	if s := mustLoad(t, base+"truth: discard://", map[string][]string{"truth": {"file://t.jsonl"}}); s.Truth.File != "t.jsonl" {
 		t.Errorf("got %+v", s.Truth)
+	}
+}
+
+func TestFaultSettings(t *testing.T) {
+	s := mustLoad(t, base+`
+faults:
+  dropout: {per-hour: 0.5, duration: 1m}
+  skew: {ms-per-minute: 3}
+  reorder: {probability: 0.1, delay: 3..4}
+  frozen:
+    - {at: 10m, duration: 5m, devices: [taxis-7]}
+    - {at: 30m, group: trucks, share: 0.3}
+groups:
+  - {name: taxis, count: 9}
+  - {name: trucks, count: 1}
+  - {name: quiet, count: 1, faults: {}}
+  - {name: own, count: 3, faults: {jump: {per-hour: 1, distance: 5, devices: [own-0, own-2]}}}
+`, nil)
+	type span = sim.Range[time.Duration]
+	common := []sim.Fault{
+		{Type: record.Dropout, Share: 1, PerHour: 0.5, Duration: span{Min: time.Minute, Max: time.Minute}},
+		{},
+		{Type: record.Skew, Share: 1, WholeRun: true, Duration: span{Min: time.Minute, Max: 10 * time.Minute},
+			Offset: span{Min: -5 * time.Second, Max: 5 * time.Second}, MsPerMinute: 3},
+		{Type: record.Reorder, Share: 1, Probability: 0.1, Delay: sim.Range[int]{Min: 3, Max: 4}},
+	}
+	with := func(frozen sim.Fault) []sim.Fault {
+		all := append([]sim.Fault{}, common...)
+		all[1] = frozen
+		return all
+	}
+	want := [][]sim.Fault{
+		with(sim.Fault{Type: record.Frozen, Share: 1, Fixed: true, At: 10 * time.Minute,
+			Duration: span{Min: 5 * time.Minute, Max: 5 * time.Minute}, Devices: map[int]bool{7: true}}),
+		with(sim.Fault{Type: record.Frozen, Index: 1, Share: 0.3, Fixed: true, At: 30 * time.Minute,
+			Duration: span{Min: 10 * time.Second, Max: 5 * time.Minute}}),
+		nil,
+		{{Type: record.Jump, Share: 1, PerHour: 1, Duration: span{Min: time.Second, Max: 5 * time.Second},
+			Distance: sim.Range[float64]{Min: 5, Max: 5}, Devices: map[int]bool{0: true, 2: true}}},
+	}
+	for i, g := range s.Config.Groups {
+		if !reflect.DeepEqual(g.Faults, want[i]) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", g.Name, g.Faults, want[i])
+		}
+	}
+}
+
+func TestRandomFaults(t *testing.T) {
+	s := mustLoad(t, base+"seed: 5\nfaults: random\ngroups: [{name: a, count: 1}, {name: b, count: 1, faults: random}]", nil)
+	faults := s.Config.Groups[0].Faults
+	if len(faults) != record.FaultTypes || !reflect.DeepEqual(faults, s.Config.Groups[1].Faults) {
+		t.Errorf("groups must share all faults, got %+v", s.Groups)
+	}
+	for _, f := range faults {
+		if f.PerHour > 2 || f.Probability > 0.01 || f.Type == record.Fatal && f.PerHour > 0.05 || f.PerHour+f.Probability == 0 {
+			t.Errorf("out of range: %+v", f)
+		}
+	}
+	// The printed values must give the same run.
+	if again := mustLoad(t, base+"faults: "+s.RandomFaults, nil); !reflect.DeepEqual(again.Config.Groups[0].Faults, faults) {
+		t.Errorf("%s gives %+v", s.RandomFaults, again.Config.Groups[0].Faults)
+	}
+	if other := mustLoad(t, base+"seed: 6\nfaults: random", nil); other.RandomFaults == s.RandomFaults {
+		t.Error("the seed does not change the likelihoods")
 	}
 }
 
@@ -166,13 +237,19 @@ func TestProblems(t *testing.T) {
 		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
 		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
 		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
-		{"later features", base + "faults: random", nil, "demo.yaml:3: faults: is not implemented yet"},
+		{"later features", base + "routes: {}", nil, "demo.yaml:3: routes: is not implemented yet"},
 		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random"},
 		{"flag", base, map[string][]string{"tick": {"abc"}}, "--tick: abc must be a time like 100ms, 30s or 5m"},
 		{"start", base + "start: yesterday", nil, "demo.yaml:3: start: yesterday must be an RFC 3339 time, like 2030-01-01T06:00:00Z"},
 
 		{"report not a multiple of tick", base + "report-every: 250ms", nil,
 			"demo.yaml:3: report-every: 250ms must be a multiple of tick, which is 100ms"},
+		{"turn not a multiple of tick", base + "turn-every: 250ms", nil,
+			"demo.yaml:3: turn-every: 250ms must be a multiple of tick, which is 100ms"},
+		{"fault rate too high for the tick", base + "duration: 1h\ntick: 1m\nfaults:\n  jump: {per-hour: 6}\n  frozen: {per-hour: 6.1}", nil,
+			"demo.yaml:7: faults.frozen.per-hour: 6.1 must be at most 6 with a tick of 1m"},
+		{"random faults with a long tick", base + "duration: 1h\ntick: 4m\nfaults: random", nil,
+			"demo.yaml:5: faults: random needs a tick of at most 3m"},
 		{"tick does not divide the default", base + "tick: 300ms", nil,
 			"demo.yaml:3: tick: 300ms must divide report-every, which is 1s by default"},
 		{"duration below tick", base + "duration: 50ms", nil,
@@ -216,6 +293,50 @@ func TestProblems(t *testing.T) {
 			"demo.yaml:3: noise.spread: unknown key\n" +
 				"demo.yaml:3: noise.sigma: -1 must be a number from 0 to 10000\n" +
 				"demo.yaml:3: noise.tau: 0 must be above 0"},
+		{"faults", base + `faults:
+  dropuot: {per-hour: 1}
+  dropout: {duration: 10s}
+  fatal: {per-hour: 1, at: 1m, duration: 5s}
+  duplicate: {probability: 2, share: 0}
+  reorder: {probability: 0.1, delay: 1..3}
+  jump: [{at: 1m, distance: 9..3}, {at: 1m, duration: 3}]
+  skew: {duration: 1m}
+`, nil,
+			"demo.yaml:4: faults.dropuot: unknown key\n" +
+				"demo.yaml:5: faults.dropout: needs at or per-hour\n" +
+				"demo.yaml:6: faults.fatal.duration: unknown key\n" +
+				"demo.yaml:6: faults.fatal: has both at and per-hour, but only one can start it\n" +
+				"demo.yaml:7: faults.duplicate.share: 0 must be a number above 0 and at most 1\n" +
+				"demo.yaml:7: faults.duplicate.probability: 2 must be a number from 0 to 1\n" +
+				"demo.yaml:8: faults.reorder.delay: 1..3 must be at least 2 (a range is written a..b)\n" +
+				"demo.yaml:9: faults.jump[0].distance: 9..3 must have the lower value first\n" +
+				"demo.yaml:9: faults.jump[1].duration: 3 must be a time like 100ms, 30s or 5m (a range is written a..b)\n" +
+				"demo.yaml:10: faults.skew.duration: needs at or per-hour, as without them the skew lasts the whole run"},
+		{"fault targets", base + `faults:
+  frozen:
+    - {at: 1m, group: c}
+    - {at: 1m, group: b}
+    - {at: 1m, devices: [a-0, a-1, a-00, x]}
+    - {at: 1m, devices: [b-0]}
+groups:
+  - {name: a, count: 1}
+  - name: b
+    count: 1
+    faults:
+      fatal: {at: 1m, group: b}
+      drift: {at: 1m, devices: [a-0]}
+`, nil,
+			"demo.yaml:5: faults.frozen[0].group: c is not the name of a group\n" +
+				"demo.yaml:6: faults.frozen[1].group: b can't be reached, because group b has faults of its own\n" +
+				"demo.yaml:7: faults.frozen[2].devices[1]: a-1 is not a device of this scenario\n" +
+				"demo.yaml:7: faults.frozen[2].devices[2]: a-00 is not a device of this scenario\n" +
+				"demo.yaml:7: faults.frozen[2].devices[3]: x is not a device of this scenario\n" +
+				"demo.yaml:8: faults.frozen[3].devices[0]: b-0 can't be reached, because group b has faults of its own\n" +
+				"demo.yaml:14: groups[1].faults.fatal.group: is not allowed in the faults of a group\n" +
+				"demo.yaml:15: groups[1].faults.drift.devices[0]: a-0 is not in group b"},
+		{"faults preset", base + "faults: on", nil, "demo.yaml:3: faults: on must be random, or settings like {dropout: {per-hour: 0.5}}"},
+		{"fault log that drops", base + "fault-log: {to: \"discard://\", when-slow: drop}", nil,
+			"demo.yaml:3: fault-log.when-slow: drop cannot be used here, because an incomplete reference is misleading"},
 		{"truth shares stdout", base + "truth: stdout://", nil,
 			"demo.yaml:3: truth: stdout:// is already in use, two outputs can't share it"},
 		{"truth that drops", base + "truth: {to: \"discard://\", when-slow: drop}", nil,
@@ -254,7 +375,7 @@ func TestStarterIsValid(t *testing.T) {
 
 	// The commented-out lines must work too, once entities makes way for groups.
 	text := strings.ReplaceAll(Starter, "\nentities:", "\n# entities:")
-	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
+	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# fault-log", "# show-faults", "# faults:", "#   dropout", "#   duplicate", "#   frozen", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {"} {
 		if !strings.Contains(text, "\n"+line) {
 			t.Fatalf("the starter has no line %q", line)
 		}

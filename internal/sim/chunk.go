@@ -23,18 +23,28 @@ type chunk struct {
 	reportEvery int64       // ticks
 	noise       *noiseModel // nil means off
 	encoders    []record.Encoder
+	truth       int // place in out, or -1 if off
+	faultLog    int // the same
+	showFaults  bool
 	src         stream
 	rng         *rand.Rand // reads from src
 
-	ev  record.Event  // reused, as a local one would be allocated for every event
-	out []*sink.Batch // the last run's events, one batch per encoder, then truth if it is on
+	ev  record.Event   // reused, as a local one would be allocated for every event
+	log []record.Fault // faults of the current device that ended in this tick
+	out []*sink.Batch  // the last run's events, one batch per encoder, then truth and fault log
 }
 
 // spawn creates the devices, already split into chunks in device order.
 func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 	cfg := &e.config
 	outputs := len(encoders)
+	truth, faultLog := -1, -1
 	if cfg.Truth != nil {
+		truth = outputs
+		outputs++
+	}
+	if cfg.FaultLog != nil {
+		faultLog = outputs
 		outputs++
 	}
 
@@ -62,6 +72,9 @@ func (e *Engine) spawn(encoders []record.Encoder) []*chunk {
 				reportEvery: int64(g.ReportEvery / cfg.TickDuration),
 				noise:       noise,
 				encoders:    encoders,
+				truth:       truth,
+				faultLog:    faultLog,
+				showFaults:  cfg.ShowFaults,
 				out:         make([]*sink.Batch, outputs),
 			}
 			c.rng = rand.New(&c.src)
@@ -76,6 +89,7 @@ func (sc *Config) newDevices(g Group, noise *noiseModel) []Device {
 	seed := uint64(sc.Seed)
 	every := int64(g.ReportEvery / sc.TickDuration)
 	rampTicks := float64(sc.RampUp / sc.TickDuration)
+	faults := newFaultModels(g.Faults, sc.TickDuration)
 
 	devices := make([]Device, g.Count)
 	for i := range devices {
@@ -95,16 +109,16 @@ func (sc *Config) newDevices(g Group, noise *noiseModel) []Device {
 		d.start = int64(float64(i) / float64(g.Count) * rampTicks)
 		// the first tick from start on that falls in the device's own slot
 		d.nextReport = d.start + ((offset-d.start)%every+every)%every
+		d.faults = newFaultState(faults, seed, g.Name, i, d.start)
 	}
 	return devices
 }
 
-// run simulates the ticks from up to, not including, to. The tick loop passes
-// one tick at a time; a longer range would need its output split by tick.
-func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
+// renewOutput starts new batches. Sinks may still hold the old ones, so they
+// can't be reused.
+func (c *chunk) renewOutput() {
 	for i, old := range c.out {
-		// Sinks may still hold the old batch, so it can't be reused. Its size is a
-		// good guess for the new one.
+		// The old size is a good guess for the new one.
 		b := &sink.Batch{}
 		if old != nil {
 			b.Data = make([]byte, 0, len(old.Data)+len(old.Data)/8)
@@ -112,6 +126,23 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 		}
 		c.out[i] = b
 	}
+}
+
+// send encodes an event and its copies, which follow it directly.
+func (c *chunk) send(ev *record.Event, device uint32, copies int) {
+	for j, enc := range c.encoders {
+		b := c.out[j]
+		for range 1 + copies {
+			b.Data = enc.AppendEvent(b.Data, ev)
+			b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
+		}
+	}
+}
+
+// run simulates the ticks from up to, not including, to. The tick loop passes
+// one tick at a time; a longer range would need its output split by tick.
+func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
+	c.renewOutput()
 	for t := from; t < to; t++ {
 		now := start.Add(time.Duration(t) * tick).UnixMilli()
 		for i := range c.devices {
@@ -119,13 +150,29 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 			if t < d.start {
 				continue
 			}
+			device := c.first + uint32(i)
+			changed := d.faults != nil && t >= d.faults.wake
+			if changed && !c.changePeriods(d, t, now) {
+				d.start, d.faults = never, nil // the device is finished
+				c.writeLog(device)
+				continue
+			}
+
 			c.src.PCG = &d.move
 			c.mover.Step(d, c.rng, t)
 			if c.noise != nil {
 				c.noise.advance(d, &c.src, c.rng)
 			}
+			if d.faults != nil && d.faults.drifting > 0 {
+				c.advanceDrift(d.faults)
+			}
 
 			if t < d.nextReport {
+				if changed {
+					c.release(d, device)
+					c.settle(d, false)
+					c.writeLog(device)
+				}
 				continue
 			}
 			d.nextReport += c.reportEvery
@@ -135,9 +182,8 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 				ID: d.ID, Seq: d.Seq, TimeMs: now,
 				Lat: d.Lat, Lon: d.Lon, Speed: d.Speed, Heading: d.Heading,
 			}
-			device := c.first + uint32(i)
-			if len(c.out) > len(c.encoders) {
-				b := c.out[len(c.encoders)]
+			if c.truth >= 0 {
+				b := c.out[c.truth]
 				b.Data = record.JSON{}.AppendTruth(b.Data, &record.Truth{Event: c.ev, Stopped: d.Speed == 0})
 				b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
 			}
@@ -145,13 +191,12 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 			if c.noise != nil {
 				c.noise.apply(&c.ev, d, &c.src, c.rng)
 			}
-			// TODO apply fault
-
-			for j, enc := range c.encoders {
-				b := c.out[j]
-				b.Data = enc.AppendEvent(b.Data, &c.ev)
-				b.Lines = append(b.Lines, sink.Line{Device: device, End: uint32(len(b.Data))})
+			if d.faults == nil {
+				c.send(&c.ev, device, 0)
+				continue
 			}
+			c.faultyReport(d, device, t, now)
+			c.writeLog(device)
 		}
 	}
 }

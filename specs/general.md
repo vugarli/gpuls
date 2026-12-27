@@ -28,19 +28,19 @@ Design headroom: 10x that without redesigning the core.
 
 Where the implementation stands. Update this table in the same commit as the code. A feature is **done** only when its acceptance checks pass as automated tests.
 
-**Next up:** faults and fault log (F4).
+**Next up:** waypoint movement (F2).
 
 | Feature | State | Works | Missing |
 | --- | --- | --- | --- |
 | Engine, see [architecture.md](architecture.md) | Done | Chunks, workers, encoders, sink queues, same bytes for any worker count | |
 | F1 Scenario file | Partly | Groups, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, exit codes | Keys of features below, `${NAME}` (with HTTP) |
 | F2 Movement | Partly | `random` | `route`, `still` |
-| F3 Noise | Partly | Position, speed and heading noise, presets, per group | The check that noise leaves the fault log unchanged, with F4 |
-| F4 Faults, fault log | Not started | | |
-| F5 Ground truth | Partly | `truth` output, one record per report | The checks that need faults, with F4 |
-| F6 Outputs | Partly | File, stdout, discard | HTTP, MQTT, Tile38, `show-faults` (with F4) |
+| F3 Noise | Done | Position, speed and heading noise, presets, per group | |
+| F4 Faults, fault log | Done | All ten faults, `random`, targets, `fault-log`, `show-faults` | |
+| F5 Ground truth | Done | `truth` output, one record per report | |
+| F6 Outputs | Partly | File, stdout, discard, `show-faults` | HTTP, MQTT, Tile38 |
 | F7 Roads | Postponed | | |
-| F8 Run report | Partly | Sent, failed and dropped per sink on stderr | `--report`, the other figures, the progress line |
+| F8 Run report | Partly | Sent, failed and dropped per sink, and the `faults: random` values, on stderr | `--report`, the other figures, the progress line |
 | F9 Verify | Not started | | |
 
 ## Invariants and tech decisions
@@ -136,6 +136,8 @@ Measured with noise and all faults on, on one laptop:
 - Memory stays flat over a one-hour simulated run.
 
 Today, with the random mover, a 100 ms tick, 1 Hz reports, noise on and no faults, on this 8-thread machine: 2 to 2.5 million events/s to `discard://` with 100,000 devices. The same fleet keeps up with real time when writing to a file (10 seconds, one run).
+
+With `faults: random` as well: about 1.5 million events/s to `discard://` with 100,000 devices. The same fleet keeps up with real time when writing events to a file, and 10,000 devices do with events, truth and fault log in files (20 seconds, one run each). Memory stayed at about 105 MB over one simulated hour with 10,000 devices.
 
 ## Compared with moveet
 

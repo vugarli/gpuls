@@ -20,7 +20,7 @@ Covers F2. A mover decides where a device truly is at each tick. Noise and fault
 | --- | --- |
 | `mover` | `random` |
 | `speed-min`, `speed-max` | 8, 36 m/s (as today) |
-| `turn-every` | 5m, `random` only |
+| `turn-every` | 5m, rounded up to a whole number of ticks. `random` only; a multiple of `tick` |
 | `route` | none, `route` only |
 | `accel-max` | 2.5 m/s², `route` only |
 | `brake-max` | 4 m/s², `route` only |

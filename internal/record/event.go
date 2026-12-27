@@ -7,8 +7,9 @@ type Event struct {
 	Seq      uint64
 	TimeMs   int64 // fix time by the device's clock, Unix milliseconds
 	Lat, Lon float64
-	Speed    float64 // m/s
-	Heading  float64 // degrees clockwise from north, 0 to 360
+	Speed    float64  // m/s
+	Heading  float64  // degrees clockwise from north, 0 to 360
+	Faults   FaultSet // only set if they are to be shown
 }
 
 // Truth is where a device really was at a report, before noise and faults.

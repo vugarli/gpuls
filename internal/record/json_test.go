@@ -37,6 +37,35 @@ func TestJSONTruth(t *testing.T) {
 	}
 }
 
+func TestJSONFault(t *testing.T) {
+	f := Fault{ID: "taxis-7", FirstSeq: 601, LastSeq: 900, StartMs: time.Date(2030, 1, 1, 6, 10, 0, 0, time.UTC).UnixMilli(),
+		Distance: 120.34, Bearing: 359.96, OffsetMs: -1500, Delay: 3, Lost: 2}
+	for typ, detail := range map[FaultType]string{
+		Frozen:       `{}`, // with this one, it is the example in specs/faults.md
+		Jump:         `{"distance":120.3,"bearing":0.0}`,
+		Skew:         `{"offset_ms":-1500}`,
+		StoreForward: `{"lost":2}`,
+		Reorder:      `{"delay":3,"lost":2}`,
+	} {
+		f.Type = typ
+		want := `{"id":"taxis-7","type":"` + typ.String() + `","first_seq":601,"last_seq":900,"start":"2030-01-01T06:10:00.000Z","detail":` + detail + "}\n"
+		if got := string(JSON{}.AppendFault(nil, &f)); got != want {
+			t.Errorf("got  %swant %s", got, want)
+		}
+	}
+}
+
+func TestJSONShowsFaults(t *testing.T) {
+	var e Event
+	plain := string(JSON{}.AppendEvent(nil, &e))
+	e.Faults.Add(Skew)
+	e.Faults.Add(Jump)
+	want := strings.Replace(plain, "}", `,"faults":["jump","skew"]}`, 1)
+	if got := string(JSON{}.AppendEvent(nil, &e)); got != want {
+		t.Errorf("got  %swant %s", got, want)
+	}
+}
+
 func TestAppendNumbers(t *testing.T) {
 	for _, c := range []struct {
 		v      float64

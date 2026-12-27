@@ -18,6 +18,7 @@ import (
 type loader struct {
 	file     string
 	problems []problem
+	tick     setting[time.Duration] // needed to check fault rates
 }
 
 type problem struct {
