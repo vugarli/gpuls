@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +31,7 @@ type Flag struct {
 // kind of value.
 var Flags = []Flag{
 	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat`, needed by the random and still movers"},
-	{"sink", "", "`address`: file://path, http://, https://, stdout:// or discard:// (required, repeatable)"},
+	{"sink", "", "`address`: file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard:// (required, repeatable)"},
 	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
 	{"fault-log", "", "`address` for one record per fault, takes the same as sink (default off)"},
 	{"show-faults", "", "list the faults that hit an event in the event itself, for debugging"},
@@ -53,9 +54,6 @@ var Flags = []Flag{
 	{"speedup", "", "`factor`: 1x is real time, 10x, or max (default 1x)"},
 	{"workers", "w", "`number` of parallel workers, never changes output (default one per CPU)"},
 }
-
-// Sink keys that the specs define but that nothing implements yet.
-var laterSinkKeys = []string{"qos", "username", "password"}
 
 // Scenario is a checked run. Config.Sinks, Config.Truth and Config.FaultLog are
 // empty, because opening sinks can create files.
@@ -90,6 +88,7 @@ type Sink struct {
 	Address  string           // as written, to be shown
 	File     string           // path, for file:// only
 	HTTP     *sink.HTTPConfig // for http:// and https:// only
+	MQTT     *sink.MQTTConfig // for mqtt:// and mqtts:// only
 	Queue    int
 	WhenSlow sink.WhenSlow
 }
@@ -117,7 +116,7 @@ func Load(path string, flags map[string][]string, clean bool) (*Scenario, error)
 			return nil, err
 		}
 		if root != nil {
-			if top = l.section(value{node: root}, known, nil); top == nil {
+			if top = l.section(value{node: root}, known); top == nil {
 				return nil, l.err()
 			}
 		}
@@ -210,6 +209,15 @@ func (l *loader) scenario(top section, clean bool) *Scenario {
 	cfg.World = read(l, top, "bbox", sim.World{}, parseBBox).val
 
 	l.outputs(s, top, speedup.ok && speedup.val == 0)
+	var devices []sink.DeviceGroup // for the topics
+	for _, g := range s.Groups {
+		devices = append(devices, sink.DeviceGroup{Name: g.Name, Count: g.Count})
+	}
+	for i := range s.Sinks {
+		s.Sinks[i].setDevices(devices)
+	}
+	s.Truth.setDevices(devices)
+	s.FaultLog.setDevices(devices)
 	return s
 }
 
@@ -250,7 +258,7 @@ func (l *loader) noise(from section, base setting[*sim.Noise]) setting[*sim.Nois
 	if !given || v.resolved().Kind != yaml.MappingNode {
 		return readOver(l, from, "noise", base, parseNoise)
 	}
-	sec := l.section(v, []string{"sigma", "tau", "speed-sigma"}, nil)
+	sec := l.section(v, []string{"sigma", "tau", "speed-sigma"})
 	n := defaultNoise
 	n.Sigma = read(l, sec, "sigma", n.Sigma, numberUpTo(10_000)).val
 	n.Tau = read(l, sec, "tau", n.Tau, positiveDuration).val
@@ -312,7 +320,7 @@ func (l *loader) groups(top section, tick setting[time.Duration], seed int, rout
 	names := map[string]bool{}
 	total := 0
 	for _, item := range items {
-		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...), nil)
+		sec := l.section(item, append([]string{"name", "count"}, deviceKeys...))
 		if sec == nil {
 			identified = false
 			continue
@@ -457,7 +465,7 @@ func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlo
 	address := v
 	var settings section
 	if v.resolved().Kind == yaml.MappingNode {
-		sec := l.section(v, append([]string{"to", "queue", "when-slow"}, httpKeys...), laterSinkKeys)
+		sec := l.section(v, append([]string{"to", "queue", "when-slow"}, remoteKeys...))
 		settings = sec
 		s.Queue = read(l, sec, "queue", s.Queue, intFrom(1)).val
 		slow = read(l, sec, "when-slow", sink.Wait, parseWhenSlow)
@@ -475,27 +483,34 @@ func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlo
 	s.Address = address.resolved().Value
 
 	scheme, rest, _ := strings.Cut(text, "://")
-	if scheme == "http" || scheme == "https" {
+	var known []string
+	switch scheme {
+	case "http", "https":
 		s.Address = HidePassword(s.Address)
 		s.HTTP = l.http(address, text, settings)
-		return s, slow
+		known = httpKeys
+	case "mqtt", "mqtts":
+		s.Address = HidePassword(s.Address)
+		s.MQTT = l.mqtt(address, text, settings)
+		known = mqttKeys
 	}
-	for _, key := range httpKeys {
-		if set, given := settings[key]; given {
-			l.add(set, "is only for http sinks")
+	for _, key := range remoteKeys {
+		if set, given := settings[key]; given && !slices.Contains(known, key) {
+			l.add(set, "is not a setting of this kind of sink")
 		}
 	}
 	switch {
+	case s.HTTP != nil, s.MQTT != nil:
 	case text == "discard://":
 	case text == "stdout://":
 		l.claim(address, text, used)
 	case scheme == "file" && rest != "":
 		s.File = rest
 		l.outputFile(address, rest, used)
-	case scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
+	case scheme == "tile38":
 		l.bad(address, "is a kind of sink that is not implemented yet")
 	default:
-		l.bad(address, "must be file://path, http://, https://, stdout:// or discard://")
+		l.bad(address, "must be file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard://")
 	}
 	return s, slow
 }

@@ -24,6 +24,7 @@ Devices never affect each other. The fleet is split into **chunks**: runs of nei
 | Workers | CPU count | The chunk being run, and nothing between ticks |
 | Sinks | 1 per sink | Its queue, file or client |
 | HTTP connections | 8 per HTTP sink, chosen by device index | One request in flight, and its retries |
+| MQTT connections | 3 per connection, plus those of Paho | Its events without an answer. Paho's own reconnect is off, because it reports messages as delivered when it sends them again |
 
 Only one worker touches a chunk at a time, so device state needs no locks.
 

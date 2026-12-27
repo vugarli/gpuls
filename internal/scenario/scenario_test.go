@@ -136,6 +136,33 @@ sink:
 	}
 }
 
+func TestMQTTSink(t *testing.T) {
+	t.Setenv("GPULSE_PASS", "hunter2")
+	s := mustLoad(t, `
+bbox: "1,1,2,2"
+groups: [{name: taxis, count: 3}, {name: trucks, count: 2}]
+sink:
+  - mqtt://localhost/fleet/{group}/{id}
+  - {to: "mqtts://bob:p%40w@[::1]:99/all", qos: 0, connections: 4}
+truth: {to: "mqtts://example.test/truth", username: ann, password: "${GPULSE_PASS}"}
+`, nil)
+	groups := []sink.DeviceGroup{{Name: "taxis", Count: 3}, {Name: "trucks", Count: 2}}
+	want := []*sink.MQTTConfig{
+		{Host: "localhost:1883", Topic: "fleet/{group}/{id}", QoS: 1, Connections: 1, Groups: groups},
+		{Host: "[::1]:99", TLS: true, Topic: "all", Connections: 4, Username: "bob", Password: "p@w", Groups: groups},
+		{Host: "example.test:8883", TLS: true, Topic: "truth", QoS: 1, Connections: 1, Username: "ann", Password: "hunter2", Groups: groups,
+			Secrets: []string{"hunter2", "${GPULSE_PASS}"}},
+	}
+	for i, got := range []*sink.MQTTConfig{s.Sinks[0].MQTT, s.Sinks[1].MQTT, s.Truth.MQTT} {
+		if !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("got  %+v\nwant %+v", got, want[i])
+		}
+	}
+	if s.Sinks[1].Address != "mqtts://bob:xxxxx@[::1]:99/all" {
+		t.Errorf("shown as %s", s.Sinks[1].Address)
+	}
+}
+
 func TestNoiseSetting(t *testing.T) {
 	noise := func(text string) sim.Noise {
 		t.Helper()
@@ -197,7 +224,7 @@ brake-max: 3
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := l.routes(l.section(value{node: root}, []string{"routes"}, nil))["r"].val
+	got := l.routes(l.section(value{node: root}, []string{"routes"}))["r"].val
 	want := sim.Route{End: sim.Reverse, Points: []sim.Waypoint{{Lon: 1, Lat: 2, Stop: 5 * time.Minute}, {Lon: 3, Lat: -4, SpeedLimit: 8}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
@@ -301,7 +328,17 @@ func TestProblems(t *testing.T) {
 		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
 		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
 		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
-		{"later features", "bbox: \"1,1,2,2\"\nsink: {to: \"discard://\", qos: 1}", nil, "demo.yaml:2: sink.qos: is not implemented yet"},
+		{"mqtt settings", "bbox: \"1,1,2,2\"\nsink:\n  - mqtt://x\n  - mqtt://:1883/a\n  - mqtt://x:99999/a\n  - mqtt://x/a/+\n  - mqtt://x/{name}/{id}\n  - {to: \"mqtt://u:hunter2@x/a\", qos: 2, connections: 0, batch: 5}\n  - {to: \"http://x\", qos: 1}\n  - {to: \"mqtt://x/a\", username: bob}\n  - {to: \"mqtt://x/a\", password: hunter2}", nil,
+			"demo.yaml:3: sink[0]: needs a topic, like mqtt://localhost:1883/fleet/{id}\n" +
+				"demo.yaml:4: sink[1]: needs a server, like mqtt://localhost:1883/fleet/{id}\n" +
+				"demo.yaml:5: sink[2]: needs a server, like mqtt://localhost:1883/fleet/{id}\n" +
+				"demo.yaml:6: sink[3]: has + or # in the topic, which is only for subscribing\n" +
+				"demo.yaml:7: sink[4]: has {name} in the topic, but only {id} and {group} can be filled in\n" +
+				"demo.yaml:8: sink[5].qos: 2 must be at most 1\n" +
+				"demo.yaml:8: sink[5].connections: 0 must be at least 1\n" +
+				"demo.yaml:8: sink[5].batch: is not a setting of this kind of sink\n" +
+				"demo.yaml:9: sink[6].qos: is not a setting of this kind of sink\n" +
+				"demo.yaml:11: sink[8].password: needs a username too"},
 		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random, route or still"},
 		{"still without an area", "sink: stdout://\nmover: still", nil, "demo.yaml: bbox: is needed by the still mover"},
 		{"route references", base + "routes: {a: {end: park, points: [{at: \"1,1\"}]}}\ngroups:\n  - {name: a, count: 1, mover: route}\n  - {name: b, count: 1, mover: route, route: b}\n  - {name: c, count: 1, mover: route, route: a}", nil,
@@ -371,17 +408,17 @@ routes:
 		{"bbox swapped", "sink: stdout://\nbbox: \"40,49,39,50\"", nil,
 			"demo.yaml:2: bbox: 40,49,39,50 must have each minimum below its maximum, as minLon,minLat,maxLon,maxLat"},
 
-		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - mqtt://x\n  - kafka://x\n  - {queue: 0}", nil,
+		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - tile38://x\n  - kafka://x\n  - {queue: 0}", nil,
 			"demo.yaml:4: sink[1]: file://./a.jsonl is already in use, two outputs can't share it\n" +
 				"demo.yaml:5: sink[2]: file://demo.yaml is already in use, two outputs can't share it\n" +
 				"demo.yaml:6: sink[3]: file://no/a is in a folder that does not exist\n" +
-				"demo.yaml:7: sink[4]: mqtt://x is a kind of sink that is not implemented yet\n" +
-				"demo.yaml:8: sink[5]: kafka://x must be file://path, http://, https://, stdout:// or discard://\n" +
+				"demo.yaml:7: sink[4]: tile38://x is a kind of sink that is not implemented yet\n" +
+				"demo.yaml:8: sink[5]: kafka://x must be file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard://\n" +
 				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
 				"demo.yaml:9: sink[6]: needs an address in to"},
 		{"http settings", "bbox: \"1,1,2,2\"\nsink:\n  - http://\n  - {to: \"discard://\", batch: 5}\n  - to: https://u:hunter2@x\n    batch: 0\n    flush: 0\n    retries: 101\n    headers: {\"a b\": x, X-A: \"1\", x-a: \"2\", X-B: \"${GPULSE_UNSET}\", X-C: \"a\\nb\"}\n  - {to: \"http://${GPULSE_UNSET}/\"}", nil,
 			"demo.yaml:3: sink[0]: needs a server, like http://localhost:8080/path\n" +
-				"demo.yaml:4: sink[1].batch: is only for http sinks\n" +
+				"demo.yaml:4: sink[1].batch: is not a setting of this kind of sink\n" +
 				"demo.yaml:6: sink[2].batch: 0 must be at least 1\n" +
 				"demo.yaml:7: sink[2].flush: 0 must be above 0\n" +
 				"demo.yaml:8: sink[2].retries: 101 must be at most 100\n" +
@@ -486,7 +523,7 @@ func TestStarterIsValid(t *testing.T) {
 		}
 		text = strings.ReplaceAll(text, "\n"+line, "\n"+strings.Replace(line, "# ", "", 1))
 	}
-	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 4 || s.Config.Seed != 4558 {
+	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 5 || s.Config.Seed != 4558 {
 		t.Errorf("got %+v", s)
 	}
 }

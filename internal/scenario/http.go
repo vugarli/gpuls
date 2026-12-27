@@ -48,7 +48,7 @@ func (l *loader) headers(from section) http.Header {
 			names = append(names, n.Content[i].Value)
 		}
 	}
-	sec := l.section(v, names, nil)
+	sec := l.section(v, names)
 	for _, name := range names { // in file order
 		header := sec[name]
 		if !headerName.MatchString(name) {

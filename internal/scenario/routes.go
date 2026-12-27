@@ -22,7 +22,7 @@ func (l *loader) routes(top section) map[string]setting[sim.Route] {
 			names = append(names, n.Content[i].Value)
 		}
 	}
-	sec := l.section(v, names, nil)
+	sec := l.section(v, names)
 	for _, name := range names { // in file order
 		if _, done := out[name]; !done {
 			out[name] = l.route(sec[name])
@@ -33,7 +33,7 @@ func (l *loader) routes(top section) map[string]setting[sim.Route] {
 
 func (l *loader) route(v value) setting[sim.Route] {
 	s := setting[sim.Route]{value: v, set: true}
-	sec := l.section(v, []string{"end", "points"}, nil)
+	sec := l.section(v, []string{"end", "points"})
 	if sec == nil {
 		return s
 	}
@@ -47,7 +47,7 @@ func (l *loader) route(v value) setting[sim.Route] {
 	items := l.items(list)
 	ok := len(items) > 0 && end.ok
 	for _, item := range items {
-		at := l.section(item, []string{"at", "stop", "speed-limit"}, nil)
+		at := l.section(item, []string{"at", "stop", "speed-limit"})
 		if at == nil {
 			ok = false
 			continue

@@ -88,7 +88,11 @@ Carries only one kind of record. Everything else goes to stderr, so output can b
 
 - Uses the Eclipse Paho client. One event per message, as one JSON object.
 - The topic can contain `{id}` and `{group}`: `fleet/{group}/{id}`.
-- With `qos: 0` a message counts as sent once it is written, because the broker does not confirm it.
+- Without a port, 1883 is used, and 8883 for `mqtts`. `username` and `password` can also be part of the address.
+- Each device always uses the same connection. Up to 100 events of a connection wait for the broker's answer at a time.
+- A lost connection, or no answer within 10 s, opens a new one, after the same waits as for HTTP. All events without an answer are then sent again in order, so copies can arrive, but no event overtakes an earlier one the first time.
+- After 4 attempts in a row without any progress, all events that wait for that connection count as failed, and the run goes on. A refused login fails at once.
+- With `qos: 0` a message counts as sent once it is written, because the broker does not confirm it. It has no latency figures.
 
 ### Tile38
 
@@ -129,7 +133,7 @@ Printed to stderr at the end, and written as JSON with `--report path`:
 - For each sink, including truth and fault log: sent, failed, dropped, retries
 - Target and achieved events/s, and the longest time the run fell behind. The target is the events emitted over the wall time planned for them, and is left out with `speedup: max`. Achieved is the same over the time that generating took
 - Drain: how long the sinks then still needed
-- HTTP, MQTT and Tile38 latency: median, 95th and 99th percentile, maximum. A timeout counts as a request that took that long; one that could not connect does not count. Percentiles are at most 1.6% too high
+- HTTP, MQTT and Tile38 latency: median, 95th and 99th percentile, maximum. A timeout counts as a request that took that long; one that could not connect does not count. For MQTT it is the time until the broker confirms an event, and `retries` counts events sent again. Percentiles are at most 1.6% too high
 - Number of faults by type, and the probabilities drawn by `faults: random`
 
 On stderr, what was already printed at the start is not repeated: the seed and other settings, and the drawn probabilities. The report file is created at the start of the run, and passwords in the flags are blanked.

@@ -18,17 +18,17 @@ Target: 10,000 devices at 1 Hz on one laptop. Design headroom: 10x that without 
 
 Update this table in the same commit as the code. A feature is **done** only when the acceptance checks in its file pass as automated tests.
 
-**Next up:** MQTT, then Tile38 (F6).
+**Next up:** Tile38 (F6).
 
 | Feature | File | State | Works | Missing |
 | --- | --- | --- | --- | --- |
 | Engine | [architecture.md](architecture.md) | Done | Chunks, workers, encoders, sink queues, same bytes for any worker count | |
-| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, routes, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, `${NAME}`, exit codes | Sink keys of MQTT and Tile38 |
+| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, routes, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, `${NAME}`, exit codes | Tile38 addresses |
 | F2 Movement | [movement.md](movement.md) | Done | `random`, `route`, `still`, path follower ready for roads | |
 | F3 Sensor noise | [noise.md](noise.md) | Done | Position, speed and heading noise, presets, per group | |
 | F4 Faults, fault log | [faults.md](faults.md) | Done | All ten faults, `random`, targets, `fault-log`, `show-faults` | |
 | F5 Ground truth | [outputs.md](outputs.md#ground-truth) | Done | `truth` output, one record per report | |
-| F6 Event format, sinks | [outputs.md](outputs.md) | Partly | File, stdout, discard, HTTP, `show-faults` | MQTT, Tile38 |
+| F6 Event format, sinks | [outputs.md](outputs.md) | Partly | File, stdout, discard, HTTP, MQTT, `show-faults` | Tile38 |
 | F7 Roads | [roads.md](roads.md) | Postponed | | |
 | F8 Run report | [outputs.md](outputs.md#run-report) | Done | Report on stderr and with `--report`, progress line | |
 | F9 Verify | [outputs.md](outputs.md#verify) | Done | `gpulse verify`, `--dedup`, `--limit` | |

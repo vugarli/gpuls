@@ -7,7 +7,7 @@ Gpuls simulates a fleet of moving GPS devices and streams their positions, to te
 - **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** MQTT and Tile38 output is planned. See [progress](specs/general.md#progress).
+> **In development.** Tile38 output is planned. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -250,6 +250,7 @@ Held events are lost when the run ends, the device stops, or more than `max-held
 | `file://path` | A file, as JSON Lines. The folder must exist |
 | `stdout://` | Standard output |
 | `http://host/path`, `https://` | An HTTP server, see [HTTP](#http) |
+| `mqtt://host:port/topic`, `mqtts://` | An MQTT broker, see [MQTT](#mqtt) |
 | `discard://` | Nowhere, to measure speed |
 
 Every sink gets every event, through a queue of its own. In a file, a sink can also have settings, as `{to: address, ...}`:
@@ -284,6 +285,28 @@ sink:
 Any 2xx answer counts as delivered. Other statuses fail at once, and the run goes on. A retry after a timeout can deliver events twice.
 
 With `--sink http://...` the defaults apply.
+
+### MQTT
+
+Publishes every event as a message of its own (MQTT 3.1.1). The topic can contain `{group}` and `{id}`:
+
+```yaml
+sink:
+  to: mqtt://localhost:1883/fleet/{group}/{id}
+  connections: 4
+  username: gpulse
+  password: ${MQTT_PASSWORD}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `qos` | 1 | With 1 an event counts as delivered once the broker confirms it, with 0 once it is written |
+| `connections` | 1 | Connections to use at once. A device always uses the same one |
+| `username`, `password` | none | Login. They can also be part of the address |
+
+The port is 1883 by default, and 8883 for `mqtts`. If the connection is lost, gpulse connects again and repeats what the broker has not confirmed, so an event can arrive twice. After 4 attempts in a row without progress, the waiting events count as failed and the run goes on.
+
+One connection carries roughly 30,000 events a second, so use more for large fleets.
 
 ### Run report
 

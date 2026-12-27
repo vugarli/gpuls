@@ -118,7 +118,7 @@ func (l *loader) faults(from section, base setting[*faultPlan], inGroup bool) se
 	for t := range record.FaultType(record.FaultTypes) {
 		names = append(names, t.String())
 	}
-	sec := l.section(v, names, nil)
+	sec := l.section(v, names)
 	for t := range record.FaultType(record.FaultTypes) {
 		if list, given := sec[t.String()]; given {
 			for i, item := range l.items(list) {
@@ -155,7 +155,7 @@ func (l *loader) faultRule(v value, t record.FaultType, index int, inGroup bool)
 	case record.Reorder:
 		known = append(known, "delay")
 	}
-	sec := l.section(v, known, nil)
+	sec := l.section(v, known)
 	if sec == nil {
 		return r
 	}

@@ -155,7 +155,7 @@ func (l *loader) parse(data []byte) (*yaml.Node, error) {
 
 // section reads a mapping and reports the keys that don't belong in it. It
 // returns nil if v is not a mapping.
-func (l *loader) section(v value, known, later []string) section {
+func (l *loader) section(v value, known []string) section {
 	n := v.resolved()
 	if n.Kind != yaml.MappingNode {
 		if v.name == "" {
@@ -178,8 +178,6 @@ func (l *loader) section(v value, known, later []string) section {
 			l.add(at, "is given twice")
 		case slices.Contains(known, key.Value):
 			out[key.Value] = value{name: name, env: v.env, node: n.Content[i+1]}
-		case slices.Contains(later, key.Value):
-			l.add(at, "is not implemented yet")
 		default:
 			l.add(at, "unknown key")
 		}
