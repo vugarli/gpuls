@@ -8,10 +8,12 @@ sink:                             # one or more
   - file://events.jsonl           # stops if the file exists, unless --force is given
   # - stdout://
   # - {to: "discard://", queue: 100000, when-slow: drop}   # wait (default) or drop
+  # - {to: "http://localhost:8080/ingest", batch: 500, headers: {X-Key: "${API_KEY}"}}
 
 # truth: file://truth.jsonl      # true positions, to compare events with
 
 # fault-log: file://faults.jsonl  # one record per fault
+# report: report.json            # what the run did, as JSON
 # show-faults: true               # list the faults in each event, for debugging
 
 # seed: 4558                      # same seed, same events; random if not set

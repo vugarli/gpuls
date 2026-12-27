@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,6 +102,37 @@ sink:
 	want := []Sink{{Address: "stdout://", Queue: sink.DefaultQueue}, {Address: "discard://", Queue: 5, WhenSlow: sink.Drop}}
 	if !reflect.DeepEqual(s.Sinks, want) {
 		t.Errorf("got %+v", s.Sinks)
+	}
+}
+
+func TestHTTPSink(t *testing.T) {
+	t.Setenv("GPULSE_TOKEN", "hunter2")
+	t.Setenv("GPULSE_BATCH", "7")
+	s := mustLoad(t, `
+bbox: "1,1,2,2"
+sink:
+  - http://localhost:8080/ingest
+  - to: https://bob:pw@example.test/${GPULSE_TOKEN}
+    batch: ${GPULSE_BATCH}
+    flush: 2s
+    connections: 3
+    timeout: 4s
+    retries: 0
+    headers: {authorization: "Bearer ${GPULSE_TOKEN}"}
+`, nil)
+	want := []Sink{
+		{Address: "http://localhost:8080/ingest", Queue: sink.DefaultQueue, HTTP: &sink.HTTPConfig{
+			URL: "http://localhost:8080/ingest", Header: http.Header{}, Batch: 500, Flush: time.Second, Connections: 8, Timeout: 10 * time.Second, Retries: 3}},
+		{Address: "https://bob:xxxxx@example.test/${GPULSE_TOKEN}", Queue: sink.DefaultQueue, HTTP: &sink.HTTPConfig{
+			URL: "https://bob:pw@example.test/hunter2", Header: http.Header{"Authorization": {"Bearer hunter2"}},
+			Batch: 7, Flush: 2 * time.Second, Connections: 3, Timeout: 4 * time.Second}},
+	}
+	want[1].HTTP.Secrets = s.Sinks[1].HTTP.Secrets
+	if !reflect.DeepEqual(s.Sinks, want) {
+		t.Errorf("got %+v and %+v", s.Sinks[0].HTTP, s.Sinks[1].HTTP)
+	}
+	if got := strings.NewReplacer(want[1].HTTP.Secrets...).Replace("a hunter2 b"); got != "a ${GPULSE_TOKEN} b" {
+		t.Errorf("secrets are shown as %q", got)
 	}
 }
 
@@ -269,7 +301,7 @@ func TestProblems(t *testing.T) {
 		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
 		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
 		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
-		{"later features", base + "report: r.json", nil, "demo.yaml:3: report: is not implemented yet"},
+		{"later features", "bbox: \"1,1,2,2\"\nsink: {to: \"discard://\", qos: 1}", nil, "demo.yaml:2: sink.qos: is not implemented yet"},
 		{"mover", base + "mover: rout", nil, "demo.yaml:3: mover: rout must be random, route or still"},
 		{"still without an area", "sink: stdout://\nmover: still", nil, "demo.yaml: bbox: is needed by the still mover"},
 		{"route references", base + "routes: {a: {end: park, points: [{at: \"1,1\"}]}}\ngroups:\n  - {name: a, count: 1, mover: route}\n  - {name: b, count: 1, mover: route, route: b}\n  - {name: c, count: 1, mover: route, route: a}", nil,
@@ -339,14 +371,26 @@ routes:
 		{"bbox swapped", "sink: stdout://\nbbox: \"40,49,39,50\"", nil,
 			"demo.yaml:2: bbox: 40,49,39,50 must have each minimum below its maximum, as minLon,minLat,maxLon,maxLat"},
 
-		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - http://x\n  - kafka://x\n  - {queue: 0}", nil,
+		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - mqtt://x\n  - kafka://x\n  - {queue: 0}", nil,
 			"demo.yaml:4: sink[1]: file://./a.jsonl is already in use, two outputs can't share it\n" +
 				"demo.yaml:5: sink[2]: file://demo.yaml is already in use, two outputs can't share it\n" +
 				"demo.yaml:6: sink[3]: file://no/a is in a folder that does not exist\n" +
-				"demo.yaml:7: sink[4]: http://x is a kind of sink that is not implemented yet\n" +
-				"demo.yaml:8: sink[5]: kafka://x must be file://path, stdout:// or discard://\n" +
+				"demo.yaml:7: sink[4]: mqtt://x is a kind of sink that is not implemented yet\n" +
+				"demo.yaml:8: sink[5]: kafka://x must be file://path, http://, https://, stdout:// or discard://\n" +
 				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
 				"demo.yaml:9: sink[6]: needs an address in to"},
+		{"http settings", "bbox: \"1,1,2,2\"\nsink:\n  - http://\n  - {to: \"discard://\", batch: 5}\n  - to: https://u:hunter2@x\n    batch: 0\n    flush: 0\n    retries: 101\n    headers: {\"a b\": x, X-A: \"1\", x-a: \"2\", X-B: \"${GPULSE_UNSET}\", X-C: \"a\\nb\"}\n  - {to: \"http://${GPULSE_UNSET}/\"}", nil,
+			"demo.yaml:3: sink[0]: needs a server, like http://localhost:8080/path\n" +
+				"demo.yaml:4: sink[1].batch: is only for http sinks\n" +
+				"demo.yaml:6: sink[2].batch: 0 must be at least 1\n" +
+				"demo.yaml:7: sink[2].flush: 0 must be above 0\n" +
+				"demo.yaml:8: sink[2].retries: 101 must be at most 100\n" +
+				"demo.yaml:9: sink[2].headers.a b: is not a valid header name\n" +
+				"demo.yaml:9: sink[2].headers.x-a: is given twice\n" +
+				"demo.yaml:9: sink[2].headers.X-B: ${GPULSE_UNSET} is not set in the environment\n" +
+				"demo.yaml:9: sink[2].headers.X-C: has a character that a header can't contain\n" +
+				"demo.yaml:10: sink[3].to: ${GPULSE_UNSET} is not set in the environment"},
+		{"report", base + "truth: file://r.json\nreport: r.json", nil, "demo.yaml:4: report: r.json is already in use, two outputs can't share it"},
 		{"noise preset", base + "noise: loud", nil,
 			"demo.yaml:3: noise: loud must be off, survey, tracker, phone, city, or settings like {sigma: 4, tau: 30s}"},
 		{"noise numbers", base + "noise: {sigma: -1, tau: 0, spread: 2}", nil,
@@ -431,17 +475,18 @@ func TestFlagsOnly(t *testing.T) {
 }
 
 func TestStarterIsValid(t *testing.T) {
+	t.Setenv("API_KEY", "k")
 	mustLoad(t, Starter, nil)
 
 	// The commented-out lines must work too, once entities makes way for groups.
 	text := strings.ReplaceAll(Starter, "\nentities:", "\n# entities:")
-	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# fault-log", "# show-faults", "# faults:", "#   dropout", "#   duplicate", "#   frozen", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {", "# routes:", "#   depot", "#     end", "#     points", "#       - {"} {
+	for _, line := range []string{"  # - stdout", "  # - {to", "# truth", "# fault-log", "# show-faults", "# report", "# faults:", "#   dropout", "#   duplicate", "#   frozen", "# seed", "# start", "# ramp-up", "# workers", "# groups:", "#   - {", "# routes:", "#   depot", "#     end", "#     points", "#       - {"} {
 		if !strings.Contains(text, "\n"+line) {
 			t.Fatalf("the starter has no line %q", line)
 		}
 		text = strings.ReplaceAll(text, "\n"+line, "\n"+strings.Replace(line, "# ", "", 1))
 	}
-	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 3 || s.Config.Seed != 4558 {
+	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 4 || s.Config.Seed != 4558 {
 		t.Errorf("got %+v", s)
 	}
 }

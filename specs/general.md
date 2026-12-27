@@ -18,19 +18,19 @@ Target: 10,000 devices at 1 Hz on one laptop. Design headroom: 10x that without 
 
 Update this table in the same commit as the code. A feature is **done** only when the acceptance checks in its file pass as automated tests.
 
-**Next up:** HTTP sink and run report (F6, F8).
+**Next up:** `verify` (F9).
 
 | Feature | File | State | Works | Missing |
 | --- | --- | --- | --- | --- |
 | Engine | [architecture.md](architecture.md) | Done | Chunks, workers, encoders, sink queues, same bytes for any worker count | |
-| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, routes, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, exit codes | Keys of features below, `${NAME}` (with HTTP) |
+| F1 Scenario file, groups, reporting, CLI | [scenario.md](scenario.md) | Partly | Groups, routes, `report-every`, ramp-up, sink `queue` and `when-slow`, errors with line numbers, `--force`, `--clean`, `${NAME}`, exit codes | Sink keys of MQTT and Tile38 |
 | F2 Movement | [movement.md](movement.md) | Done | `random`, `route`, `still`, path follower ready for roads | |
 | F3 Sensor noise | [noise.md](noise.md) | Done | Position, speed and heading noise, presets, per group | |
 | F4 Faults, fault log | [faults.md](faults.md) | Done | All ten faults, `random`, targets, `fault-log`, `show-faults` | |
 | F5 Ground truth | [outputs.md](outputs.md#ground-truth) | Done | `truth` output, one record per report | |
-| F6 Event format, sinks | [outputs.md](outputs.md) | Partly | File, stdout, discard, `show-faults` | HTTP, MQTT, Tile38 |
+| F6 Event format, sinks | [outputs.md](outputs.md) | Partly | File, stdout, discard, HTTP, `show-faults` | MQTT, Tile38 |
 | F7 Roads | [roads.md](roads.md) | Postponed | | |
-| F8 Run report | [outputs.md](outputs.md#run-report) | Partly | Sent, failed and dropped per sink, and the `faults: random` values, on stderr | `--report`, the other figures, the progress line |
+| F8 Run report | [outputs.md](outputs.md#run-report) | Done | Report on stderr and with `--report`, progress line | |
 | F9 Verify | [outputs.md](outputs.md#verify) | Not started | | |
 
 ## Order of work
@@ -80,6 +80,7 @@ Today, with the random mover, 100 ms tick, 1 Hz reports and noise on, on this 8-
 | --- | --- | --- |
 | 100,000 devices to `discard://` | 2 to 2.5M events/s | about 1.5M events/s |
 | 100,000 devices, events to a file | Keeps up (10 s, one run) | Keeps up (20 s, one run) |
+| 100,000 devices over HTTP to a server on the same machine | Keeps up (12 s, one run) | |
 | 10,000 devices, events, truth and fault log to files | | Keeps up (20 s, one run) |
 | Memory, 10,000 devices, one simulated hour | | Stayed at about 105 MB |
 

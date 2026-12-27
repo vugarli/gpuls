@@ -31,6 +31,7 @@ type chunk struct {
 
 	ev  record.Event   // reused, as a local one would be allocated for every event
 	log []record.Fault // faults of the current device that ended in this tick
+	totals Totals
 	out []*sink.Batch  // the last run's events, one batch per encoder, then truth and fault log
 }
 
@@ -131,6 +132,7 @@ func (c *chunk) renewOutput() {
 
 // send encodes an event and its copies, which follow it directly.
 func (c *chunk) send(ev *record.Event, device uint32, copies int) {
+	c.totals.Events += uint64(1 + copies)
 	for j, enc := range c.encoders {
 		b := c.out[j]
 		for range 1 + copies {
@@ -178,6 +180,7 @@ func (c *chunk) run(from, to int64, start time.Time, tick time.Duration) {
 			}
 			d.nextReport += c.reportEvery
 			d.Seq++
+			c.totals.Reports++
 
 			c.ev = record.Event{
 				ID: d.ID, Seq: d.Seq, TimeMs: now,

@@ -3,6 +3,8 @@
 package scenario
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -28,10 +30,11 @@ type Flag struct {
 // kind of value.
 var Flags = []Flag{
 	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat`, needed by the random and still movers"},
-	{"sink", "", "`address`: file://path, stdout:// or discard:// (required, repeatable)"},
+	{"sink", "", "`address`: file://path, http://, https://, stdout:// or discard:// (required, repeatable)"},
 	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
 	{"fault-log", "", "`address` for one record per fault, takes the same as sink (default off)"},
 	{"show-faults", "", "list the faults that hit an event in the event itself, for debugging"},
+	{"report", "", "`path` to write the run report to, as JSON (default off)"},
 	{"entities", "n", "`number` of devices (default 100)"},
 	{"seed", "", "random seed, any `integer` (random if not set)"},
 	{"mover", "", "movement `model`: random, route or still (default random)"},
@@ -51,11 +54,8 @@ var Flags = []Flag{
 	{"workers", "w", "`number` of parallel workers, never changes output (default one per CPU)"},
 }
 
-// Keys that the specs define but that nothing implements yet.
-var (
-	laterKeys     = []string{"report"}
-	laterSinkKeys = []string{"batch", "flush", "connections", "timeout", "retries", "headers", "qos", "username", "password"}
-)
+// Sink keys that the specs define but that nothing implements yet.
+var laterSinkKeys = []string{"qos", "username", "password"}
 
 // Scenario is a checked run. Config.Sinks, Config.Truth and Config.FaultLog are
 // empty, because opening sinks can create files.
@@ -65,6 +65,9 @@ type Scenario struct {
 	Sinks    []Sink
 	Truth    *Sink // nil means off
 	FaultLog *Sink // nil means off
+
+	Report   string // path of the JSON run report, or ""
+	Checksum string // SHA-256 of the scenario file, or "" without one
 
 	// What faults: random stands for, as a value for faults. Empty if not used.
 	RandomFaults string
@@ -84,8 +87,9 @@ type Group struct {
 }
 
 type Sink struct {
-	Address  string
-	File     string // path, for file:// only
+	Address  string           // as written, to be shown
+	File     string           // path, for file:// only
+	HTTP     *sink.HTTPConfig // for http:// and https:// only
 	Queue    int
 	WhenSlow sink.WhenSlow
 }
@@ -101,17 +105,19 @@ func Load(path string, flags map[string][]string, clean bool) (*Scenario, error)
 		known = append(known, f.Name)
 	}
 	top := section{}
+	checksum := ""
 	if path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
+		checksum = fmt.Sprintf("%x", sha256.Sum256(data))
 		root, err := l.parse(data)
 		if err != nil {
 			return nil, err
 		}
 		if root != nil {
-			if top = l.section(value{node: root}, known, laterKeys); top == nil {
+			if top = l.section(value{node: root}, known, nil); top == nil {
 				return nil, l.err()
 			}
 		}
@@ -128,6 +134,7 @@ func Load(path string, flags map[string][]string, clean bool) (*Scenario, error)
 	}
 
 	s := l.scenario(top, clean)
+	s.Checksum = checksum
 	if err := l.err(); err != nil {
 		return nil, err
 	}
@@ -417,6 +424,28 @@ func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
 			*ref.to = &out
 		}
 	}
+
+	if v, given := top["report"]; given {
+		if path, ok := l.text(v); ok {
+			s.Report = path
+			l.outputFile(v, path, used)
+		}
+	}
+}
+
+// outputFile checks a path that will be written to.
+func (l *loader) outputFile(v value, path string, used map[string]bool) {
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		l.bad(v, "is in a folder that does not exist")
+	}
+	l.claim(v, fileKey(path), used)
+}
+
+func (l *loader) claim(v value, output string, used map[string]bool) {
+	if used[output] {
+		l.bad(v, "is already in use, two outputs can't share it")
+	}
+	used[output] = true
 }
 
 // sink reads one sink, which is an address or a mapping. The when-slow setting
@@ -424,9 +453,12 @@ func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
 func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlow]) {
 	s := Sink{Queue: sink.DefaultQueue}
 	var slow setting[sink.WhenSlow]
+	v.env = true
 	address := v
+	var settings section
 	if v.resolved().Kind == yaml.MappingNode {
-		sec := l.section(v, []string{"to", "queue", "when-slow"}, laterSinkKeys)
+		sec := l.section(v, append([]string{"to", "queue", "when-slow"}, httpKeys...), laterSinkKeys)
+		settings = sec
 		s.Queue = read(l, sec, "queue", s.Queue, intFrom(1)).val
 		slow = read(l, sec, "when-slow", sink.Wait, parseWhenSlow)
 		s.WhenSlow = slow.val
@@ -440,30 +472,30 @@ func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlo
 	if !ok {
 		return s, slow
 	}
-	s.Address = text
+	s.Address = address.resolved().Value
 
 	scheme, rest, _ := strings.Cut(text, "://")
-	output := ""
+	if scheme == "http" || scheme == "https" {
+		s.Address = HidePassword(s.Address)
+		s.HTTP = l.http(address, text, settings)
+		return s, slow
+	}
+	for _, key := range httpKeys {
+		if set, given := settings[key]; given {
+			l.add(set, "is only for http sinks")
+		}
+	}
 	switch {
 	case text == "discard://":
 	case text == "stdout://":
-		output = text
+		l.claim(address, text, used)
 	case scheme == "file" && rest != "":
 		s.File = rest
-		output = fileKey(rest)
-		if info, err := os.Stat(filepath.Dir(rest)); err != nil || !info.IsDir() {
-			l.bad(address, "is in a folder that does not exist")
-		}
-	case scheme == "http", scheme == "https", scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
+		l.outputFile(address, rest, used)
+	case scheme == "mqtt", scheme == "mqtts", scheme == "tile38":
 		l.bad(address, "is a kind of sink that is not implemented yet")
 	default:
-		l.bad(address, "must be file://path, stdout:// or discard://")
-	}
-	if output != "" {
-		if used[output] {
-			l.bad(address, "is already in use, two outputs can't share it")
-		}
-		used[output] = true
+		l.bad(address, "must be file://path, http://, https://, stdout:// or discard://")
 	}
 	return s, slow
 }

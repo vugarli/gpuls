@@ -49,7 +49,8 @@ sink:
 
 - Several sinks can be used at once, and each gets every event.
 - `--sink` on the command line takes an address only, so its settings are the defaults.
-- `${NAME}` in a sink setting is read from the environment, so secrets stay out of scenario files. An unset name is an error. Values are never printed. Today: not implemented, it comes with HTTP.
+- `${NAME}` in a sink setting is read from the environment, so secrets stay out of scenario files. An unset name is an error. Values are never printed: addresses are shown as written, and errors with the name in place of the value. The password in a `user:password@` address is blanked.
+- A setting that the kind of sink does not have is an error.
 
 | Setting | HTTP | Tile38 | MQTT |
 | --- | --- | --- | --- |
@@ -77,7 +78,9 @@ Carries only one kind of record. Everything else goes to stderr, so output can b
 ### HTTP
 
 - Sends `POST` with JSON Lines, content type `application/x-ndjson`. Each line has the same bytes as in the file sink.
-- Any 2xx counts as success. Connection errors, timeouts, 429 and 5xx are retried with growing waits, up to `retries` times. Other statuses fail at once. A failed batch is counted, and the run goes on.
+- Any 2xx counts as success. Connection errors, timeouts, 429 and 5xx are retried up to `retries` times, after waits of 250 ms, 500 ms and so on, doubling up to 10 s. Other statuses fail at once, also redirects. A failed batch is counted, and the run goes on.
+- `timeout` is for one attempt.
+- With a `queue` smaller than `batch` × `connections`, it can fill up before any batch does, and then waits for `flush`.
 - A batch waiting for a retry holds back later batches on its connection.
 - A retry after a timeout can deliver a batch twice. The run report counts retries, because such copies are not in the fault log.
 
@@ -121,13 +124,17 @@ A slow backend can only change when events are delivered, and whether they are.
 Printed to stderr at the end, and written as JSON with `--report path`:
 
 - Seed, Gpulse version, scenario checksum and the command-line flags used: what is needed to repeat the run
-- Reports taken, events emitted, and events lost while held
+- Reports taken, events emitted (with copies), and events lost while held
+- Whether it was interrupted
 - For each sink, including truth and fault log: sent, failed, dropped, retries
-- Target and achieved events/s, and the longest time the run fell behind
-- HTTP, MQTT and Tile38 latency: median, 95th and 99th percentile, maximum
+- Target and achieved events/s, and the longest time the run fell behind. The target is the events emitted over the wall time planned for them, and is left out with `speedup: max`. Achieved is the same over the time that generating took
+- Drain: how long the sinks then still needed
+- HTTP, MQTT and Tile38 latency: median, 95th and 99th percentile, maximum. A timeout counts as a request that took that long; one that could not connect does not count. Percentiles are at most 1.6% too high
 - Number of faults by type, and the probabilities drawn by `faults: random`
 
-During a real-time run, one progress line every 10 seconds shows virtual time, events/s, failures and lag. There is no metrics endpoint.
+On stderr, what was already printed at the start is not repeated: the seed and other settings, and the drawn probabilities. The report file is created at the start of the run, and passwords in the flags are blanked.
+
+During a run that is not `speedup: max`, one progress line every 10 seconds shows virtual time, events/s, failures and lag. There is no metrics endpoint.
 
 On Ctrl+C the run stops generating, delivers what is already in the sink queues for at most 10 seconds, then writes the report. Events left after that count as dropped. Events still held inside devices by a fault are lost, as at a normal end.
 

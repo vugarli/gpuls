@@ -393,6 +393,49 @@ func TestStalledDropSinkDoesNotSlowTheRun(t *testing.T) {
 	})
 }
 
+func TestTotalsAndPace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Every Send holds the only place in the queue for 2 seconds, twice as
+		// long as a tick.
+		slow := funcSink{send: func(context.Context) error { time.Sleep(2 * time.Second); return nil }}
+		cfg := testConfig(slow)
+		cfg.SimSpeedup = 1
+		cfg.Sinks[0].Queue = 1
+		cfg.Groups = []Group{testGroup("a", 1)}
+		cfg.Groups[0].Faults = []Fault{at(record.Duplicate, 3), at(record.StoreForward, 15)}
+		cfg.Groups[0].Faults[0].Copies = 2
+		e, err := NewEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		half := make(chan Progress, 1)
+		time.AfterFunc(9500*time.Millisecond, func() { half <- e.Progress() })
+		if err := e.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := Totals{Reports: 20, Events: 17, Lost: 5}
+		want.Faults[record.Duplicate], want.Faults[record.StoreForward] = 1, 1
+		if e.Totals() != want {
+			t.Errorf("got %+v, want %+v", e.Totals(), want)
+		}
+		if s := e.Stats()[0]; s.Sent != want.Events {
+			t.Errorf("sent %d of %d events", s.Sent, want.Events)
+		}
+		// 15 single sends of 2 s; the last one is only waited for in the drain.
+		p := e.Pace()
+		if p.Simulated != 20*time.Second || p.Planned != 20*time.Second || p.Took != 28*time.Second || p.Behind != 13*time.Second || p.Drain != 2*time.Second {
+			t.Errorf("got %+v", p)
+		}
+		mid := <-half
+		if mid.Simulated < 4*time.Second || mid.Simulated > 6*time.Second || mid.Behind != 9500*time.Millisecond-mid.Simulated {
+			t.Errorf("after 9.5s: %+v", mid)
+		}
+		if end := e.Progress(); end != (Progress{Simulated: 20 * time.Second, Events: 17}) {
+			t.Errorf("at the end: %+v", end)
+		}
+	})
+}
+
 func TestCancel(t *testing.T) {
 	t.Run("delivers what is queued", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

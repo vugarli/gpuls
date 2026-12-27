@@ -11,15 +11,21 @@ import (
 )
 
 // openSinks creates the output files. It looks at all of them first, so that
-// one existing file stops the run before any other is created or emptied.
-func openSinks(specs []scenario.Sink, force bool) ([]sim.Output, error) {
+// one existing file, also that of the report, stops the run before any other is
+// created or emptied.
+func openSinks(specs []scenario.Sink, report string, force bool) ([]sim.Output, error) {
 	var errs []error
 	for _, s := range specs {
 		if s.File == "" || force {
 			continue
 		}
 		if _, err := os.Lstat(s.File); err == nil {
-			errs = append(errs, fmt.Errorf("%s already exists (use --force to overwrite)", s.File))
+			errs = append(errs, fmt.Errorf("%s already exists (use --force to overwrite)", s.Address))
+		}
+	}
+	if report != "" && !force {
+		if _, err := os.Lstat(report); err == nil {
+			errs = append(errs, fmt.Errorf("%s already exists (use --force to overwrite)", report))
 		}
 	}
 	if len(errs) > 0 {
@@ -33,9 +39,15 @@ func openSinks(specs []scenario.Sink, force bool) ([]sim.Output, error) {
 		case s.File != "":
 			f, err := sink.NewFileSink(s.File, force)
 			if err != nil {
-				return nil, errors.Join(err, closeSinks(out))
+				// The path can hold a value from the environment, so it is not shown.
+				if p := new(os.PathError); errors.As(err, &p) {
+					err = p.Err
+				}
+				return nil, errors.Join(fmt.Errorf("%s: %w", s.Address, err), closeSinks(out))
 			}
 			o.Sink = f
+		case s.HTTP != nil:
+			o.Sink = sink.NewHTTPSink(*s.HTTP)
 		case s.Address == "stdout://":
 			o.Sink = sink.NewWriterSink(os.Stdout)
 		case s.Address == "discard://":

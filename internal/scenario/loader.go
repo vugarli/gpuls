@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ type loader struct {
 	file     string
 	problems []problem
 	tick     setting[time.Duration] // needed to check fault rates
+	secrets  []string               // values from the environment, each followed by its ${NAME}
 }
 
 type problem struct {
@@ -30,6 +33,7 @@ type problem struct {
 type value struct {
 	name string // the full key, such as groups[0].speed-max, or the flag
 	flag bool
+	env  bool // ${NAME} stands for an environment variable, also in what it contains
 	node *yaml.Node
 }
 
@@ -173,7 +177,7 @@ func (l *loader) section(v value, known, later []string) section {
 		case twice:
 			l.add(at, "is given twice")
 		case slices.Contains(known, key.Value):
-			out[key.Value] = value{name: name, node: n.Content[i+1]}
+			out[key.Value] = value{name: name, env: v.env, node: n.Content[i+1]}
 		case slices.Contains(later, key.Value):
 			l.add(at, "is not implemented yet")
 		default:
@@ -194,7 +198,7 @@ func (l *loader) items(v value) []value {
 	}
 	out := make([]value, len(n.Content))
 	for i, item := range n.Content {
-		out[i] = value{name: fmt.Sprintf("%s[%d]", v.name, i), flag: v.flag, node: item}
+		out[i] = value{name: fmt.Sprintf("%s[%d]", v.name, i), flag: v.flag, env: v.env, node: item}
 		if v.flag {
 			out[i].name = v.name
 		}
@@ -209,10 +213,31 @@ func (l *loader) text(v value) (string, bool) {
 		l.add(v, "must be a single value")
 	case n.Value == "" || n.ShortTag() == "!!null":
 		l.add(v, "has no value")
+	case v.env:
+		return l.expand(v, n.Value)
 	default:
 		return n.Value, true
 	}
 	return "", false
+}
+
+var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expand fills in environment variables. Messages must only show the text as
+// written, as the values can be secret.
+func (l *loader) expand(v value, text string) (string, bool) {
+	ok := true
+	out := envPattern.ReplaceAllStringFunc(text, func(ref string) string {
+		val, set := os.LookupEnv(envPattern.FindStringSubmatch(ref)[1])
+		if !set {
+			l.add(v, "%s is not set in the environment", ref)
+			ok = false
+		} else if val != "" {
+			l.secrets = append(l.secrets, val, ref)
+		}
+		return val
+	})
+	return out, ok
 }
 
 func parseInt(s string) (int, string) {

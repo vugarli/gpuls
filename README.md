@@ -7,7 +7,7 @@ Gpuls simulates a fleet of moving GPS devices and streams their positions, to te
 - **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** HTTP, MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
+> **In development.** MQTT and Tile38 output, and a `verify` command are planned. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -54,7 +54,7 @@ Each event is one JSON object per line:
 
 With `show-faults`, events hit by a fault end with a list such as `"faults":["jump","skew"]`.
 
-Everything else, such as the settings and the final counts, goes to stderr, so the output can be piped.
+Everything else, such as the settings, progress and the [run report](#run-report), goes to stderr, so the output can be piped.
 
 ## Commands
 
@@ -84,6 +84,7 @@ Settings come from a YAML file (`-c file`), from flags, or both. Flags have the 
 | `sink` | required | Where events go, see [Sinks](#sinks). Repeat the flag, or use a list in the file |
 | `truth` | off | Where true positions go, see [Ground truth](#ground-truth) |
 | `fault-log` | off | Where fault records go, see [Fault log](#fault-log) |
+| `report` | off | File to write the [run report](#run-report) to, as JSON |
 | `show-faults` | false | List the faults that hit an event in the event itself, for debugging |
 | `entities`, `-n` | 100 | Number of devices, if there are no `groups` |
 | `mover` | `random` | How devices move: `random` drives straight lines with random turns, `route` follows a [route](#routes), `still` stays at a random place |
@@ -247,6 +248,7 @@ Held events are lost when the run ends, the device stops, or more than `max-held
 | --- | --- |
 | `file://path` | A file, as JSON Lines. The folder must exist |
 | `stdout://` | Standard output |
+| `http://host/path`, `https://` | An HTTP server, see [HTTP](#http) |
 | `discard://` | Nowhere, to measure speed |
 
 Every sink gets every event, through a queue of its own. In a file, a sink can also have settings, as `{to: address, ...}`:
@@ -255,6 +257,52 @@ Every sink gets every event, through a queue of its own. In a file, a sink can a
 | --- | --- | --- |
 | `queue` | 100000 | Most events waiting for the sink |
 | `when-slow` | `wait` | When the queue is full, `wait` holds up the whole run, and `drop` discards new events and counts them. `drop` can't be used with `speedup: max` |
+
+`${NAME}` in a sink's address or settings is replaced by that environment variable. Its value is never printed.
+
+### HTTP
+
+Sends `POST` requests with JSON Lines (`application/x-ndjson`), the same lines as in a file:
+
+```yaml
+sink:
+  to: https://example.test/ingest
+  batch: 200
+  headers: {Authorization: "Bearer ${TOKEN}"}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `batch` | 500 | Most events in a request |
+| `flush` | 1s | Most time an event waits for its request to fill up |
+| `connections` | 8 | Connections to use at once. A device always uses the same one, so its events arrive in order |
+| `timeout` | 10s | Time for one attempt |
+| `retries` | 3 | How often a request is sent again after a connection error, a timeout, status 429 or 5xx |
+| `headers` | none | Extra request headers |
+
+Any 2xx answer counts as delivered. Other statuses fail at once, and the run goes on. A retry after a timeout can deliver events twice.
+
+With `--sink http://...` the defaults apply.
+
+### Run report
+
+At the end of a run, its results are printed to stderr. `report: report.json` also writes them as JSON, along with the version, seed, flags and a checksum of the scenario file:
+
+```
+http://localhost:18080/ingest  sent=1200000  failed=0  dropped=0  retries=0  latency p50=2.559ms p95=9.215ms p99=14.335ms max=23.18ms
+reports=1200000  events=1200000  lost-while-held=0
+target=100000/s  achieved=100000/s  behind=0.0s  drain=0.0s
+```
+
+| Figure | Meaning |
+| --- | --- |
+| `reports`, `events` | Fixes the devices took, and events that left them. Faults make the difference |
+| `lost-while-held` | Events that a fault held and that were never sent |
+| `target`, `achieved` | Planned and real rate of generating events. The target is `none` with `speedup: max` |
+| `behind` | The longest the run was behind its pace, usually because a sink was slow |
+| `drain` | Time the sinks still needed after the last event was generated |
+
+If faults hit, a last line counts them by type. Unless `speedup` is `max`, a progress line appears every 10 seconds.
 
 ### Ground truth
 

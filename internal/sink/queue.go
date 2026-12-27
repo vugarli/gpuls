@@ -27,22 +27,28 @@ const (
 	stopGrace = 250 * time.Millisecond
 )
 
-// Stats counts events. After Close, the three counts add up to all events pushed.
+// Stats counts events. After Close, Sent, Failed and Dropped add up to all
+// events pushed.
 type Stats struct {
 	Sent, Failed, Dropped uint64
 	FirstErr              error
+
+	// For a RemoteSink only.
+	Retries uint64 // requests that were sent again
+	Latency Latency
 }
 
 // Queue feeds one sink from its own goroutine, so that a slow sink does not
 // hold up the others. Push and Close must be called from one goroutine.
 type Queue struct {
 	sink     Sink
+	remote   RemoteSink // the same sink, or nil if it isn't one
 	limit    int
 	whenSlow WhenSlow
 
 	mu        sync.Mutex
 	items     []*Batch
-	events    int // waiting or being sent
+	events    int // waiting, or taken by the sink and not done
 	closed    bool
 	abandoned bool // Close gave up on a stuck Send, whose events are already counted
 	stats     Stats
@@ -60,6 +66,10 @@ func NewQueue(ctx context.Context, s Sink, limit int, whenSlow WhenSlow) *Queue 
 	q := &Queue{
 		sink: s, limit: limit, whenSlow: whenSlow,
 		ready: make(chan struct{}, 1), room: make(chan struct{}, 1), done: make(chan struct{}),
+	}
+	if r, ok := s.(RemoteSink); ok {
+		q.remote = r
+		r.Start(ctx, func(n int, err error) { q.sent(ctx, n, err) })
 	}
 	go q.deliver(ctx)
 	return q
@@ -126,8 +136,12 @@ func (q *Queue) Close(ctx context.Context) error {
 
 func (q *Queue) Stats() Stats {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.stats
+	s := q.stats
+	q.mu.Unlock()
+	if q.remote != nil {
+		s.Retries, s.Latency = q.remote.Metrics()
+	}
+	return s
 }
 
 func (q *Queue) deliver(ctx context.Context) {
@@ -137,7 +151,10 @@ func (q *Queue) deliver(ctx context.Context) {
 		if n == 0 {
 			break
 		}
-		q.sent(ctx, n, q.sink.Send(ctx, batches))
+		err := q.sink.Send(ctx, batches)
+		if q.remote == nil {
+			q.sent(ctx, n, err)
+		}
 	}
 	q.closeErr = q.sink.Close()
 }
@@ -148,8 +165,11 @@ func (q *Queue) take(ctx context.Context) ([]*Batch, int) {
 		q.mu.Lock()
 		if ctx.Err() != nil {
 			if !q.abandoned {
-				q.stats.Dropped += uint64(q.events)
-				q.events = 0
+				// A remote sink reports what it has taken itself.
+				for _, b := range q.items {
+					q.stats.Dropped += uint64(b.Events())
+					q.events -= b.Events()
+				}
 			}
 			q.items = nil
 			q.mu.Unlock()

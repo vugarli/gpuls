@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"github.com/vugarli/gpuls/internal/report"
 	"github.com/vugarli/gpuls/internal/scenario"
 	"github.com/vugarli/gpuls/internal/sim"
 )
@@ -89,7 +92,7 @@ func newRun() *cobra.Command {
 			if s.FaultLog != nil {
 				specs = append(specs, *s.FaultLog)
 			}
-			outputs, err := openSinks(specs, force)
+			outputs, err := openSinks(specs, s.Report, force)
 			if err != nil {
 				return err
 			}
@@ -97,18 +100,23 @@ func newRun() *cobra.Command {
 			rest := outputs[len(s.Sinks):]
 			if s.Truth != nil {
 				s.Config.Truth, rest = &rest[0], rest[1:]
-				s.Config.Truth.Name = "truth " + s.Config.Truth.Name
 			}
 			if s.FaultLog != nil {
 				s.Config.FaultLog = &rest[0]
-				s.Config.FaultLog.Name = "fault-log " + s.Config.FaultLog.Name
 			}
 			engine, err := sim.NewEngine(s.Config)
 			if err != nil {
 				return errors.Join(err, closeSinks(outputs))
 			}
+			var reportFile *os.File
+			if s.Report != "" {
+				// Created now, so that a long run can't end without its report.
+				if reportFile, err = os.Create(s.Report); err != nil {
+					return errors.Join(err, closeSinks(outputs))
+				}
+			}
 			summary(c, s)
-			if err := run(c, outputs, engine); err != nil {
+			if err := run(c, s, engine, reportFile); err != nil {
 				return runError{err}
 			}
 			return nil
@@ -119,29 +127,94 @@ func newRun() *cobra.Command {
 	return c
 }
 
-func run(c *cobra.Command, outputs []sim.Output, engine *sim.Engine) error {
+// run writes the report to stderr, and to file if that is not nil.
+func run(c *cobra.Command, s *scenario.Scenario, engine *sim.Engine, file *os.File) error {
+	stop := func() {}
+	if s.Config.SimSpeedup > 0 {
+		stop = showProgress(c.ErrOrStderr(), engine, progressEvery)
+	}
 	err := engine.Run(c.Context())
-	if errors.Is(err, context.Canceled) {
+	stop()
+	interrupted := errors.Is(err, context.Canceled)
+	if interrupted {
 		fmt.Fprintln(c.ErrOrStderr(), "interrupted")
 	}
 
-	var lost uint64
-	for i, st := range engine.Stats() {
-		fmt.Fprintf(c.ErrOrStderr(), "%s  sent=%d  failed=%d  dropped=%d\n", outputs[i].Name, st.Sent, st.Failed, st.Dropped)
-		if st.FirstErr != nil {
-			fmt.Fprintf(c.ErrOrStderr(), "  first error: %v\n", st.FirstErr)
-		}
-		lost += st.Failed + st.Dropped
+	stats := engine.Stats()
+	var sinks []report.Sink
+	for i, o := range s.Config.Sinks {
+		sinks = append(sinks, report.NewSink(o.Name, "events", stats[i]))
+	}
+	stats = stats[len(sinks):]
+	if o := s.Config.Truth; o != nil {
+		sinks = append(sinks, report.NewSink(o.Name, "truth", stats[0]))
+		stats = stats[1:]
+	}
+	if o := s.Config.FaultLog; o != nil {
+		sinks = append(sinks, report.NewSink(o.Name, "faults", stats[0]))
+	}
+	r := report.New(report.Run{
+		Version: report.Version(), Seed: s.Config.Seed, Checksum: s.Checksum, Flags: givenFlags(c),
+		RandomFaults: s.RandomFaults, Interrupted: interrupted,
+	}, engine.Totals(), engine.Pace(), sinks)
+	r.WriteText(c.ErrOrStderr())
+	var reportErr error
+	if file != nil {
+		reportErr = errors.Join(r.WriteJSON(file), file.Close())
 	}
 
 	// Ctrl+C is a normal way to stop; a failed close is not.
-	if err != nil && err.Error() != context.Canceled.Error() {
-		return err
+	if err != nil && err.Error() == context.Canceled.Error() {
+		err = nil
 	}
-	if lost > 0 {
-		return fmt.Errorf("%d records were not delivered", lost)
+	if n := r.Undelivered(); err == nil && n > 0 {
+		err = fmt.Errorf("%d records were not delivered", n)
 	}
-	return nil
+	return errors.Join(err, reportErr)
+}
+
+// givenFlags returns the flags as they were given, but without passwords.
+func givenFlags(c *cobra.Command) []string {
+	flags := []string{}
+	c.Flags().Visit(func(f *pflag.Flag) {
+		values := []string{f.Value.String()}
+		if list, ok := f.Value.(pflag.SliceValue); ok {
+			values = list.GetSlice()
+		}
+		for _, v := range values {
+			flags = append(flags, "--"+f.Name+"="+scenario.HidePassword(v))
+		}
+	})
+	return flags
+}
+
+var progressEvery = 10 * time.Second // changed by tests
+
+// showProgress prints a line at every interval, until the returned function is
+// called.
+func showProgress(w io.Writer, engine *sim.Engine, every time.Duration) (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		last, at := uint64(0), time.Now()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-tick.C:
+			}
+			p, now := engine.Progress(), time.Now()
+			fmt.Fprintf(w, "%s  events=%.0f/s  not-delivered=%d  behind=%.1fs\n",
+				p.Simulated.Round(time.Second), float64(p.Events-last)/now.Sub(at).Seconds(), p.Undelivered, p.Behind.Seconds())
+			last, at = p.Events, now
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
+	}
 }
 
 func newValidate() *cobra.Command {

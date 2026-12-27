@@ -479,6 +479,10 @@ func (c *chunk) writeLog(device uint32) {
 	if len(c.log) == 0 {
 		return
 	}
+	for i := range c.log {
+		c.totals.Faults[c.log[i].Type]++
+		c.totals.Lost += uint64(c.log[i].Lost)
+	}
 	if c.faultLog >= 0 {
 		slices.SortFunc(c.log, func(a, b record.Fault) int {
 			return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.FirstSeq, b.FirstSeq))

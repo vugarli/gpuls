@@ -3,9 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/vugarli/gpuls/internal/report"
 )
 
 // gpulse runs a command line and returns its exit code and output.
@@ -97,6 +106,118 @@ faults: {fatal: {at: 1m, share: 0.5}, frozen: {per-hour: 60}, skew: {offset: 1h}
 	}
 	if n := len(lines("faults.jsonl")); n < 100 {
 		t.Errorf("only %d fault records", n)
+	}
+}
+
+// The report and stderr must tell the same story as the files.
+func TestHTTPRunAndReport(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GPULSE_TOKEN", "hunter2")
+	var mu sync.Mutex
+	var got []string
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer hunter2" {
+			t.Errorf("got the header %q", r.Header.Get("Authorization"))
+		}
+		if requests++; requests%10 == 0 {
+			w.WriteHeader(503)
+			return
+		}
+		got = append(got, strings.SplitAfter(strings.TrimSpace(string(body))+"\n", "\n")...)
+	}))
+	defer server.Close()
+	const text = `
+bbox: "1,1,2,2"
+duration: 2m
+speedup: max
+seed: 1
+faults: random
+sink:
+  - file://events.jsonl
+  - {to: "URL/hunter2", batch: 100, headers: {Authorization: "Bearer ${GPULSE_TOKEN}"}}
+truth: file://truth.jsonl
+fault-log: file://faults.jsonl
+report: report.json
+`
+	if err := os.WriteFile("s.yaml", []byte(strings.Replace(text, "URL/hunter2", server.URL+"/${GPULSE_TOKEN}", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := gpulse(t, "run -c s.yaml --entities 300")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	lines := func(name string) int { return strings.Count(read(name), "\n") }
+
+	got = slices.DeleteFunc(got, func(l string) bool { return l == "" })
+	want := strings.SplitAfter(strings.TrimSuffix(read("events.jsonl"), "\n")+"\n", "\n")
+	want = want[:len(want)-1]
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the server got %d events that differ from the %d in the file", len(got), len(want))
+	}
+
+	var r report.Report
+	if err := json.Unmarshal([]byte(read("report.json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	faults := uint64(0)
+	for _, n := range r.Faults {
+		faults += n
+	}
+	if int(r.Events) != lines("events.jsonl") || int(r.Reports) != lines("truth.jsonl") || int(faults) != lines("faults.jsonl") || faults == 0 {
+		t.Errorf("the files do not match %+v", r)
+	}
+	if len(r.Sinks) != 4 || r.Sinks[1].Sent != r.Events || r.Sinks[1].Retries == 0 || r.Sinks[1].Latency == nil ||
+		r.Seed != 1 || len(r.Checksum) != 64 || !slices.Equal(r.Flags, []string{"--config=s.yaml", "--entities=300"}) || r.RandomFaults == "" {
+		t.Errorf("got %+v", r)
+	}
+	if shown := out + read("report.json"); strings.Contains(shown, "hunter2") {
+		t.Errorf("the token is shown:\n%s", shown)
+	}
+
+	if code, out := gpulse(t, "run -c s.yaml --sink discard:// --truth discard:// --fault-log discard://"); code != 2 || !strings.Contains(out, "report.json already exists") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+	server.Config.Handler = http.NotFoundHandler()
+	code, out = gpulse(t, "run -c s.yaml --duration 1s --force --sink http://bob:hunter2@"+server.Listener.Addr().String())
+	if code != 1 || !strings.Contains(out, "first error: the server answered 404 Not Found") || strings.Contains(out+read("report.json"), "hunter2") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+func TestProgressAndInterrupt(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ctx, stop := context.WithCancel(ctx)
+	time.AfterFunc(1500*time.Millisecond, stop)
+	var out bytes.Buffer
+	root := newRoot()
+	root.SetArgs(strings.Fields("run --bbox 1,1,2,2 --duration 0 --seed 1 --sink file://e.jsonl --report r.json"))
+	root.SetErr(&out)
+	defer func(d time.Duration) { progressEvery = d }(progressEvery)
+	progressEvery = 400 * time.Millisecond
+	if err := root.ExecuteContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "not-delivered=0  behind="); n < 2 {
+		t.Errorf("%d progress lines in:\n%s", n, out.String())
+	}
+	data, err := os.ReadFile("r.json")
+	if err != nil || !strings.Contains(string(data), `"interrupted": true`) {
+		t.Errorf("got %s, %v", data, err)
 	}
 }
 

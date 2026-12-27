@@ -30,3 +30,16 @@ type Sink interface {
 	Send(ctx context.Context, batches []*Batch) error
 	Close() error
 }
+
+// RemoteSink delivers in parts, over several connections at once. Its Send only
+// takes the events over, and Close waits until all of them are done.
+type RemoteSink interface {
+	Sink
+	// Start is called once, before the first Send. The sink calls done, from
+	// any goroutine, for every event exactly once: with nil if n events were
+	// delivered, and with the error if they were given up. Cancelling ctx
+	// aborts delivery.
+	Start(ctx context.Context, done func(n int, err error))
+	// Metrics can be called at any time.
+	Metrics() (retries uint64, latency Latency)
+}

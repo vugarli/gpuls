@@ -70,7 +70,7 @@ The precision of every field is fixed, so numbers are formatted as scaled intege
 - **Random streams:** one 16-byte PCG per device and purpose, seeded from master seed, group name, device number and purpose.
 - **Faults:** each period rule draws its next start in advance, so an idle rule costs one comparison per tick.
 - **Routes:** braking limits are worked out once per route and group, then shared. A long route costs no more per tick than a short one.
-- **Queues:** counted in events. With `wait`, a full queue blocks the tick loop. With `drop`, new events are discarded and counted.
+- **Queues:** counted in events. With `wait`, a full queue blocks the tick loop. With `drop`, new events are discarded and counted. Events that a sink has taken but not delivered yet still count towards its queue.
 - **Buffers:** left to the garbage collector. Reusing them needs reference counts across sinks, so only if profiling shows a need.
 
 ## Known limits
@@ -86,6 +86,6 @@ The precision of every field is fixed, so numbers are formatted as scaled intege
 | `internal/scenario` | Read and validate YAML, build the plan |
 | `internal/sim` | Tick loop, workers, chunks, movement, noise, faults |
 | `internal/record` | Event, truth and fault records, and their encoding |
-| `internal/sink` | Queues, file, stdout, discard, HTTP, MQTT, Tile38 |
-| `internal/report` | Counters, latency, run report |
+| `internal/sink` | Queues, delivery counts, latency, file, stdout, discard, HTTP, MQTT, Tile38 |
+| `internal/report` | The run report, as text and JSON |
 | `internal/verify` | The `verify` command |
