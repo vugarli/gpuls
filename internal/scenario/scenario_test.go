@@ -163,6 +163,31 @@ truth: {to: "mqtts://example.test/truth", username: ann, password: "${GPULSE_PAS
 	}
 }
 
+func TestTile38Sink(t *testing.T) {
+	t.Setenv("GPULSE_PASS", "hunter2")
+	s := mustLoad(t, `
+bbox: "1,1,2,2"
+sink:
+  - tile38://localhost/fleet
+  - tile38://:p%40w@[::1]:99/all/{group}
+  - {to: "tile38://example.test/fleet", password: "${GPULSE_PASS}", batch: 7, flush: 2s, connections: 3, timeout: 4s, retries: 0}
+`, nil)
+	want := []*sink.Tile38Config{
+		{Host: "localhost:9851", Key: "fleet", Batch: 500, Flush: time.Second, Connections: 8, Timeout: 10 * time.Second, Retries: 3},
+		{Host: "[::1]:99", Key: "all/{group}", Password: "p@w", Batch: 500, Flush: time.Second, Connections: 8, Timeout: 10 * time.Second, Retries: 3},
+		{Host: "example.test:9851", Key: "fleet", Password: "hunter2", Batch: 7, Flush: 2 * time.Second, Connections: 3, Timeout: 4 * time.Second,
+			Secrets: []string{"hunter2", "${GPULSE_PASS}"}},
+	}
+	for i, w := range want {
+		if got := s.Sinks[i].Tile38; !reflect.DeepEqual(got, w) {
+			t.Errorf("got  %+v\nwant %+v", got, w)
+		}
+	}
+	if s.Sinks[1].Address != "tile38://:xxxxx@[::1]:99/all/{group}" {
+		t.Errorf("shown as %s", s.Sinks[1].Address)
+	}
+}
+
 func TestNoiseSetting(t *testing.T) {
 	noise := func(text string) sim.Noise {
 		t.Helper()
@@ -328,6 +353,14 @@ func TestProblems(t *testing.T) {
 		{"twice", base + "seed: 1\nseed: 2", nil, "demo.yaml:4: seed: is given twice"},
 		{"no value", base + "seed:", nil, "demo.yaml:3: seed: has no value"},
 		{"list for a single value", base + "seed: [1]", nil, "demo.yaml:3: seed: must be a single value"},
+		{"tile38 settings", "bbox: \"1,1,2,2\"\nsink:\n  - tile38://x\n  - tile38://:9851/a\n  - tile38://x/{id}\n  - tile38://bob:hunter2@x/a\n  - {to: \"tile38://x/a\", batch: 0, qos: 1}\ntruth: tile38://x/a", nil,
+			"demo.yaml:3: sink[0]: needs the key of a collection, like tile38://localhost:9851/fleet\n" +
+				"demo.yaml:4: sink[1]: needs a server, like tile38://localhost:9851/fleet\n" +
+				"demo.yaml:5: sink[2]: has {id} in the key, but only {group} can be filled in\n" +
+				"demo.yaml:6: sink[3]: has a username, but Tile38 only takes a password, like tile38://:password@localhost:9851/fleet\n" +
+				"demo.yaml:7: sink[4].batch: 0 must be at least 1\n" +
+				"demo.yaml:7: sink[4].qos: is not a setting of this kind of sink\n" +
+				"demo.yaml:8: truth: can't go to Tile38, which only takes events"},
 		{"mqtt settings", "bbox: \"1,1,2,2\"\nsink:\n  - mqtt://x\n  - mqtt://:1883/a\n  - mqtt://x:99999/a\n  - mqtt://x/a/+\n  - mqtt://x/{name}/{id}\n  - {to: \"mqtt://u:hunter2@x/a\", qos: 2, connections: 0, batch: 5}\n  - {to: \"http://x\", qos: 1}\n  - {to: \"mqtt://x/a\", username: bob}\n  - {to: \"mqtt://x/a\", password: hunter2}", nil,
 			"demo.yaml:3: sink[0]: needs a topic, like mqtt://localhost:1883/fleet/{id}\n" +
 				"demo.yaml:4: sink[1]: needs a server, like mqtt://localhost:1883/fleet/{id}\n" +
@@ -408,12 +441,11 @@ routes:
 		{"bbox swapped", "sink: stdout://\nbbox: \"40,49,39,50\"", nil,
 			"demo.yaml:2: bbox: 40,49,39,50 must have each minimum below its maximum, as minLon,minLat,maxLon,maxLat"},
 
-		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - tile38://x\n  - kafka://x\n  - {queue: 0}", nil,
+		{"sinks", "bbox: \"1,1,2,2\"\nsink:\n  - file://a.jsonl\n  - file://./a.jsonl\n  - file://demo.yaml\n  - file://no/a\n  - tile38://x/a\n  - kafka://x\n  - {queue: 0}", nil,
 			"demo.yaml:4: sink[1]: file://./a.jsonl is already in use, two outputs can't share it\n" +
 				"demo.yaml:5: sink[2]: file://demo.yaml is already in use, two outputs can't share it\n" +
 				"demo.yaml:6: sink[3]: file://no/a is in a folder that does not exist\n" +
-				"demo.yaml:7: sink[4]: tile38://x is a kind of sink that is not implemented yet\n" +
-				"demo.yaml:8: sink[5]: kafka://x must be file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard://\n" +
+				"demo.yaml:8: sink[5]: kafka://x must be file://path, http://, https://, mqtt://, mqtts://, tile38://, stdout:// or discard://\n" +
 				"demo.yaml:9: sink[6].queue: 0 must be at least 1\n" +
 				"demo.yaml:9: sink[6]: needs an address in to"},
 		{"http settings", "bbox: \"1,1,2,2\"\nsink:\n  - http://\n  - {to: \"discard://\", batch: 5}\n  - to: https://u:hunter2@x\n    batch: 0\n    flush: 0\n    retries: 101\n    headers: {\"a b\": x, X-A: \"1\", x-a: \"2\", X-B: \"${GPULSE_UNSET}\", X-C: \"a\\nb\"}\n  - {to: \"http://${GPULSE_UNSET}/\"}", nil,
@@ -523,7 +555,7 @@ func TestStarterIsValid(t *testing.T) {
 		}
 		text = strings.ReplaceAll(text, "\n"+line, "\n"+strings.Replace(line, "# ", "", 1))
 	}
-	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 5 || s.Config.Seed != 4558 {
+	if s := mustLoad(t, text, nil); len(s.Groups) != 2 || s.Groups[1].Route != "depot" || len(s.Sinks) != 6 || s.Config.Seed != 4558 {
 		t.Errorf("got %+v", s)
 	}
 }

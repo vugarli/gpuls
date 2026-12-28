@@ -102,10 +102,11 @@ Writes each event as the device's current position in a Tile38 collection, to te
 SET fleet taxis-17 FIELD speed 13.42 FIELD heading 271.5 FIELD seq 42 FIELD ts 1893477641300 POINT 40.3701234 49.8372345
 ```
 
-- The collection is the `key` in the address, and can contain `{group}`. The default port is 9851.
+- The collection is the `key` in the address, and can contain `{group}`. The default port is 9851. The password can also be part of the address, as `tile38://:password@host:port/key`.
+- As `truth` or `fault-log` it is an error, since it takes only events.
 - Values have the same precision as in the JSON format, except `ts`, which is Unix time in milliseconds. `show-faults` has no effect here.
 - Batches go over Tile38's Redis protocol, without waiting for each reply.
-- An event counts as sent when Tile38 replies OK. An error reply counts it as failed, without a retry. After a connection error or timeout the whole batch is sent again, up to `retries` times.
+- An event counts as sent when Tile38 replies OK. An error reply counts it as failed, without a retry. After a connection error or timeout, or while Tile38 answers `LOADING` after a restart, the whole batch is sent again, up to `retries` times. If none of them gets through, the events that were answered still count by their answer, and the rest as failed. A refused login fails at once.
 - Tile38 keeps only the latest `SET` for each device. Duplicates leave no trace, a late event overwrites a newer position, and `verify` cannot be used on it.
 
 ## Slow or failing sinks

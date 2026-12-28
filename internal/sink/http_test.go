@@ -56,8 +56,8 @@ func (b *backend) RoundTrip(r *http.Request) (*http.Response, error) {
 func fakeHTTP(cfg HTTPConfig, b *backend) *HTTPSink {
 	s := NewHTTPSink(cfg)
 	b.start = time.Now()
-	for _, c := range s.conns {
-		c.client.Transport = b
+	for _, c := range s.clients {
+		c.Transport = b
 	}
 	return s
 }

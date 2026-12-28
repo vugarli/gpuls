@@ -50,6 +50,8 @@ func openSinks(specs []scenario.Sink, report string, force bool) ([]sim.Output, 
 			o.Sink = sink.NewHTTPSink(*s.HTTP)
 		case s.MQTT != nil:
 			o.Sink = sink.NewMQTTSink(*s.MQTT)
+		case s.Tile38 != nil:
+			o.Sink = sink.NewTile38Sink(*s.Tile38)
 		case s.Address == "stdout://":
 			o.Sink = sink.NewWriterSink(os.Stdout)
 		case s.Address == "discard://":

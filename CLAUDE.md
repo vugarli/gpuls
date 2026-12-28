@@ -45,12 +45,12 @@ go run ./cmd run --bbox 49.75,40.35,49.90,40.45 --sink discard:// --duration 1m 
 
 **Faults (`faults.go`):** `changePeriods` starts and ends period faults before the report of the same tick, and `faultyReport` applies them and then sends, holds or loses the event. Each rule draws only from its own stream, also when another rule hides it, so adding a fault never moves another. Records go through `writeLog`; `finish` logs what is still active after the last tick.
 
-**Sinks (`internal/sink`):** a sink receives encoded batches, which it shares with other sinks and must not change. `Encoder()` names the format it needs, and workers run each distinct encoder (`internal/record`) once per event. A sink with connections is a `RemoteSink`: `Send` only hands events over, and it calls `done` once for every event, delivered or not. `HTTPSink` (`http.go`) is the example, `MQTTSink` (`mqtt.go`) the other one. `MemSink` is for tests. Variety of sinks are meant to be kept small, as egress can be later transformed by DSPs for downstream. 
+**Sinks (`internal/sink`):** a sink receives encoded batches, which it shares with other sinks and must not change. `Encoder()` names the format it needs, and workers run each distinct encoder (`internal/record`) once per event. A sink with connections is a `RemoteSink`: `Send` only hands events over, and it calls `done` once for every event, delivered or not. `HTTPSink` (`http.go`) and `Tile38Sink` (`tile38.go`) send events in batches, which `batcher.go` fills, orders and retries for both. `MQTTSink` (`mqtt.go`) sends each event by itself. `MemSink` is for tests. Variety of sinks are meant to be kept small, as egress can be later transformed by DSPs for downstream. 
 
 **Run report (`internal/report`):** built from `Engine.Totals`, `Pace` and `Stats` after a run. Chunks count into their own `Totals`; `Engine.Progress` is the only one that is safe during a run.
 
 **CLI config:**
-- `internal/scenario` reads flags and YAML through the same `read` calls, so both get the same checks. A top-level key that is also a flag is listed in `scenario.Flags`; a file-only key is added to the `known` keys of its section. A setting of a remote sink goes in `remoteKeys` and in the keys of its kind (`http.go`, `mqtt.go`).
+- `internal/scenario` reads flags and YAML through the same `read` calls, so both get the same checks. A top-level key that is also a flag is listed in `scenario.Flags`; a file-only key is added to the `known` keys of its section. A setting of a remote sink goes in `remoteKeys` and in the keys of its kind (`http.go`, `mqtt.go`, `tile38.go`).
 - `${NAME}` is filled in where `value.env` is set, which is in sinks only. Never put the filled-in value in a message.
 - Problems are collected with `loader.bad`/`add`, which name the line or flag, and are reported all at once.
 - `SimSpeedup` is 0 for unthrottled (`max` in the CLI), and `SimDuration` is 0 for run until cancelled.

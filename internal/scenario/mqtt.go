@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"cmp"
 	"net"
 	"net/url"
 	"regexp"
@@ -29,24 +30,14 @@ func (l *loader) mqtt(address value, text string, from section) *sink.MQTTConfig
 	server, topic, _ := strings.Cut(rest, "/")
 	c := &sink.MQTTConfig{TLS: scheme == "mqtts", Topic: topic}
 
-	u, err := url.Parse("mqtt://" + server)
-	if err == nil && u.Port() != "" {
-		_, err = strconv.ParseUint(u.Port(), 10, 16)
+	port := "1883"
+	if c.TLS {
+		port = "8883"
 	}
-	if err != nil || u.Hostname() == "" {
-		l.add(address, "needs a server, %s", example)
-	} else {
-		port := u.Port()
-		if port == "" {
-			port = "1883"
-			if c.TLS {
-				port = "8883"
-			}
-		}
-		c.Host = net.JoinHostPort(u.Hostname(), port)
-		c.Username = u.User.Username()
-		c.Password, _ = u.User.Password()
-	}
+	host, user := l.server(address, server, port, example)
+	c.Host = host
+	c.Username = user.Username()
+	c.Password, _ = user.Password()
 
 	switch {
 	case topic == "":
@@ -70,6 +61,19 @@ func (l *loader) mqtt(address value, text string, from section) *sink.MQTTConfig
 	}
 	c.Secrets = slices.Clone(l.secrets)
 	return c
+}
+
+// server splits user:password@host:port, where only the host is needed.
+func (l *loader) server(address value, text, defaultPort, example string) (host string, user *url.Userinfo) {
+	u, err := url.Parse("tcp://" + text)
+	if err == nil && u.Port() != "" {
+		_, err = strconv.ParseUint(u.Port(), 10, 16)
+	}
+	if err != nil || u.Hostname() == "" {
+		l.add(address, "needs a server, %s", example)
+		return "", nil
+	}
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), defaultPort)), u.User
 }
 
 // setDevices is for sinks that need the names of the devices.

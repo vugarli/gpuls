@@ -10,6 +10,7 @@ sink:                             # one or more
   # - {to: "discard://", queue: 100000, when-slow: drop}   # wait (default) or drop
   # - {to: "http://localhost:8080/ingest", batch: 500, headers: {X-Key: "${API_KEY}"}}
   # - {to: "mqtt://localhost:1883/fleet/{group}/{id}", qos: 1}
+  # - {to: "tile38://localhost:9851/fleet", batch: 500}
 
 # truth: file://truth.jsonl      # true positions, to compare events with
 

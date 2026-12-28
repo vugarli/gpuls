@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -195,6 +198,69 @@ report: report.json
 	code, out = gpulse(t, "run -c s.yaml --duration 1s --force --sink http://bob:hunter2@"+server.Listener.Addr().String())
 	if code != 1 || !strings.Contains(out, "first error: the server answered 404 Not Found") || strings.Contains(out+read("report.json"), "hunter2") {
 		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// Tile38 must end up with the last event of each device, as the file has it.
+func TestTile38Run(t *testing.T) {
+	t.Chdir(t.TempDir())
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var mu sync.Mutex
+	last := map[string]string{}
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var args []string
+				for in := bufio.NewScanner(conn); in.Scan(); {
+					if args = append(args, in.Text()); len(args) < 37 { // *18, then a length and a text each
+						continue
+					}
+					arg := func(n int) string { return args[2*n+2] }
+					mu.Lock()
+					last[arg(2)] = fmt.Sprintf(`%s: "seq":%s, "lat":%s,"lon":%s,"speed":%s,"heading":%s}`, arg(1), arg(11), arg(16), arg(17), arg(5), arg(8))
+					mu.Unlock()
+					args = nil
+					if _, err := conn.Write([]byte("+OK\r\n")); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	code, out := gpulse(t, "run --bbox 1,1,2,2 --entities 300 --duration 2m --speedup max --seed 1 --report r.json --sink file://e.jsonl --sink tile38://"+l.Addr().String()+"/all-{group}")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	data, err := os.ReadFile("e.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for _, line := range lines {
+		id := strings.Split(line, `"`)[3]
+		before, after, _ := strings.Cut(line, `"ts":`)
+		_, seq, _ := strings.Cut(before, `"seq":`)
+		_, position, _ := strings.Cut(after, ",")
+		want[id] = "all-" + id[:strings.LastIndex(id, "-")] + `: "seq":` + seq + " " + position
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(want) != 300 || !maps.Equal(last, want) {
+		t.Errorf("%d devices in Tile38, %d in the file, such as\n%s\n%s", len(last), len(want), last["device-0"], want["device-0"])
+	}
+	report, _ := os.ReadFile("r.json")
+	if !strings.Contains(string(report), "latency") || !strings.Contains(out, fmt.Sprintf("sent=%d  failed=0  dropped=0  retries=0  latency", len(lines))) {
+		t.Errorf("got %s", out)
 	}
 }
 

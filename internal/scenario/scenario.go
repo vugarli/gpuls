@@ -31,9 +31,9 @@ type Flag struct {
 // kind of value.
 var Flags = []Flag{
 	{"bbox", "", "area as `minLon,minLat,maxLon,maxLat`, needed by the random and still movers"},
-	{"sink", "", "`address`: file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard:// (required, repeatable)"},
-	{"truth", "", "`address` for true positions, takes the same as sink (default off)"},
-	{"fault-log", "", "`address` for one record per fault, takes the same as sink (default off)"},
+	{"sink", "", "`address`: file://path, http://, https://, mqtt://, mqtts://, tile38://, stdout:// or discard:// (required, repeatable)"},
+	{"truth", "", "`address` for true positions, takes the same as sink except tile38:// (default off)"},
+	{"fault-log", "", "`address` for one record per fault, takes the same as sink except tile38:// (default off)"},
 	{"show-faults", "", "list the faults that hit an event in the event itself, for debugging"},
 	{"report", "", "`path` to write the run report to, as JSON (default off)"},
 	{"entities", "n", "`number` of devices (default 100)"},
@@ -85,10 +85,11 @@ type Group struct {
 }
 
 type Sink struct {
-	Address  string           // as written, to be shown
-	File     string           // path, for file:// only
-	HTTP     *sink.HTTPConfig // for http:// and https:// only
-	MQTT     *sink.MQTTConfig // for mqtt:// and mqtts:// only
+	Address  string             // as written, to be shown
+	File     string             // path, for file:// only
+	HTTP     *sink.HTTPConfig   // for http:// and https:// only
+	MQTT     *sink.MQTTConfig   // for mqtt:// and mqtts:// only
+	Tile38   *sink.Tile38Config // for tile38:// only
 	Queue    int
 	WhenSlow sink.WhenSlow
 }
@@ -429,6 +430,9 @@ func (l *loader) outputs(s *Scenario, top section, unthrottled bool) {
 			if slow.val == sink.Drop {
 				l.bad(slow.value, "cannot be used here, because an incomplete reference is misleading")
 			}
+			if out.Tile38 != nil {
+				l.add(v, "can't go to Tile38, which only takes events")
+			}
 			*ref.to = &out
 		}
 	}
@@ -493,6 +497,10 @@ func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlo
 		s.Address = HidePassword(s.Address)
 		s.MQTT = l.mqtt(address, text, settings)
 		known = mqttKeys
+	case "tile38":
+		s.Address = HidePassword(s.Address)
+		s.Tile38 = l.tile38(address, text, settings)
+		known = tile38Keys
 	}
 	for _, key := range remoteKeys {
 		if set, given := settings[key]; given && !slices.Contains(known, key) {
@@ -500,17 +508,15 @@ func (l *loader) sink(v value, used map[string]bool) (Sink, setting[sink.WhenSlo
 		}
 	}
 	switch {
-	case s.HTTP != nil, s.MQTT != nil:
+	case s.HTTP != nil, s.MQTT != nil, s.Tile38 != nil:
 	case text == "discard://":
 	case text == "stdout://":
 		l.claim(address, text, used)
 	case scheme == "file" && rest != "":
 		s.File = rest
 		l.outputFile(address, rest, used)
-	case scheme == "tile38":
-		l.bad(address, "is a kind of sink that is not implemented yet")
 	default:
-		l.bad(address, "must be file://path, http://, https://, mqtt://, mqtts://, stdout:// or discard://")
+		l.bad(address, "must be file://path, http://, https://, mqtt://, mqtts://, tile38://, stdout:// or discard://")
 	}
 	return s, slow
 }

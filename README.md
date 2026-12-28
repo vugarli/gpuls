@@ -7,7 +7,7 @@ Gpuls simulates a fleet of moving GPS devices and streams their positions, to te
 - **Faulty on demand:** devices lose signal, jump, freeze, send duplicates and more, and a log lists every fault.
 - **Fast:** 100,000 devices reporting once a second keep up with real time on a laptop.
 
-> **In development.** Tile38 output is planned. See [progress](specs/general.md#progress).
+> Movement along real roads is postponed. See [progress](specs/general.md#progress).
 
 ## Install
 
@@ -251,6 +251,7 @@ Held events are lost when the run ends, the device stops, or more than `max-held
 | `stdout://` | Standard output |
 | `http://host/path`, `https://` | An HTTP server, see [HTTP](#http) |
 | `mqtt://host:port/topic`, `mqtts://` | An MQTT broker, see [MQTT](#mqtt) |
+| `tile38://host:port/key` | A Tile38 collection, see [Tile38](#tile38) |
 | `discard://` | Nowhere, to measure speed |
 
 Every sink gets every event, through a queue of its own. In a file, a sink can also have settings, as `{to: address, ...}`:
@@ -307,6 +308,35 @@ sink:
 The port is 1883 by default, and 8883 for `mqtts`. If the connection is lost, gpulse connects again and repeats what the broker has not confirmed, so an event can arrive twice. After 4 attempts in a row without progress, the waiting events count as failed and the run goes on.
 
 One connection carries roughly 30,000 events a second, so use more for large fleets.
+
+### Tile38
+
+Writes each event as the device's current position in a [Tile38](https://tile38.com) collection, to test geofences and position lookups under load. The key can contain `{group}`:
+
+```yaml
+sink:
+  to: tile38://localhost:9851/fleet-{group}
+  password: ${TILE38_PASSWORD}
+```
+
+Each event becomes a command like this, where `ts` is Unix time in milliseconds:
+
+```
+SET fleet-taxis taxis-17 FIELD speed 13.42 FIELD heading 271.5 FIELD seq 42 FIELD ts 1893477641300 POINT 40.3701234 49.8372345
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `batch` | 500 | Most events sent at once |
+| `flush` | `1s` | Longest an event waits for its batch to fill up |
+| `connections` | 8 | Connections to use at once. A device always uses the same one |
+| `timeout` | `10s` | For one attempt |
+| `retries` | 3 | Further attempts after a connection error or timeout, or while Tile38 is still loading its data |
+| `password` | none | Login. It can also be part of the address, as `tile38://:password@host/key` |
+
+The port is 9851 by default. An event that Tile38 rejects counts as failed and is not sent again. Tile38 keeps only the last event it got for each device, so `verify` can't be used on it, and `truth` and `fault-log` can't be sent there. `show-faults` has no effect.
+
+Tile38 needs a while to load its data after a restart. The default `retries` cover about 2 seconds, so raise them if a large collection has to survive one. A Tile38 1.39 in Docker on the same 8-thread laptop took about 50,000 events a second.
 
 ### Run report
 
