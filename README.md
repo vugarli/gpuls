@@ -1,4 +1,8 @@
-# Gpuls
+ <p align="center">
+<picture>
+  <img alt="Tile38" src="./gpuls.svg" width="284">
+</picture>
+</p>
 
 Gpuls simulates a fleet of moving GPS devices and streams their positions, to test a backend that receives GPS data. Use it to see how the backend copes with imperfect data, and how much load it takes.
 
